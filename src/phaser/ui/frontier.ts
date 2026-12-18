@@ -66,10 +66,14 @@ export function arrive(
 }
 
 /** An illustration can fill a slot without its cropped edges hiding adjacent controls. */
-export function printImage(img: GameObjects.Image, box: Area, alignY = 0.5): GameObjects.Image {
+export function printImage(
+  img: GameObjects.Image,
+  box: Area,
+  { x = 0.5, y = 0.5 }: { x?: number; y?: number } = {},
+): GameObjects.Image {
   const s = Math.max(box.w / img.width, box.h / img.height);
-  const dx = (img.width - box.w / s) / 2;
-  const dy = (img.height - box.h / s) * alignY;
+  const dx = (img.width - box.w / s) * x;
+  const dy = (img.height - box.h / s) * y;
   return img
     .setOrigin(0)
     .setScale(s)

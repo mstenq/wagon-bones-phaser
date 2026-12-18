@@ -18,7 +18,7 @@ import { DifficultyTooltip } from './DifficultyTooltip';
 import { RoundScoreProgress } from './RoundScoreProgress';
 import { HandScore } from './HandScore';
 import type { LayoutMetrics } from './runLayout';
-import { fitText, flourish, inset, rivet, trailIcon, trailShade, trailText } from './trailArt';
+import { fitPortrait, fitText, flourish, inset, rivet, trailIcon, trailShade, trailText } from './trailArt';
 
 type RunModel = ReturnType<typeof selectRunSidebarModel>;
 const R = UI.RUN;
@@ -467,7 +467,7 @@ export class Sidebar extends GameObjects.Container {
     if (boss) {
       const size = Math.min(itemH - R.GAP, R.RAIL_DAYS_COMPACT_H);
       const portrait = this.scene.add.image(left + size / 2, top + itemH / 2, 'bosses', boss.id + '.png');
-      portrait.setScale(size / Math.max(portrait.width, portrait.height));
+      fitPortrait(portrait, g, size);
       this.effects.add(portrait);
       left += size + R.MOBILE_GAP;
     }

@@ -5,7 +5,7 @@ import { getRunProfession } from '../../game/store/runReads';
 import { selectRunSidebarModel } from '../../game/store/selectors/uiSelectors';
 import { createModalActionButton, createModalShell, finalizeModal, wireModalBackdropDismiss } from './modalShell';
 import { createScrollableViewport } from './ScrollableViewport';
-import { inset } from './trailArt';
+import { fitPortrait, inset } from './trailArt';
 
 const D = UI.DIALOG;
 type Section = {
@@ -123,7 +123,7 @@ export class RoundModificationsModal extends GameObjects.Container {
         section.image.key,
         section.image.frame,
       );
-      picture.setScale(D.MODIFIER_ICON / Math.max(picture.width, picture.height));
+      fitPortrait(picture, bg, D.MODIFIER_ICON);
       parent.add(picture);
     }
     return h;

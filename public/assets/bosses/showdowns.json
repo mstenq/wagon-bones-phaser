@@ -1,0 +1,767 @@
+{
+  "frames": [
+    {
+      "filename": "showdowns/the_inspector.png",
+      "frame": {
+        "x": 2,
+        "y": 2,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_inspector.png",
+      "frame": {
+        "x": 150,
+        "y": 2,
+        "w": 194,
+        "h": 194
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 194,
+        "h": 194
+      },
+      "sourceSize": {
+        "w": 194,
+        "h": 194
+      }
+    },
+    {
+      "filename": "showdowns/the_tax_man.png",
+      "frame": {
+        "x": 510,
+        "y": 2,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_tax_man.png",
+      "frame": {
+        "x": 655,
+        "y": 2,
+        "w": 215,
+        "h": 215
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 215,
+        "h": 215
+      },
+      "sourceSize": {
+        "w": 215,
+        "h": 215
+      }
+    },
+    {
+      "filename": "showdowns/the_marathon.png",
+      "frame": {
+        "x": 1018,
+        "y": 2,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_marathon.png",
+      "frame": {
+        "x": 1164,
+        "y": 2,
+        "w": 208,
+        "h": 208
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 208,
+        "h": 208
+      },
+      "sourceSize": {
+        "w": 208,
+        "h": 208
+      }
+    },
+    {
+      "filename": "showdowns/the_ghost_town.png",
+      "frame": {
+        "x": 2,
+        "y": 342,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_ghost_town.png",
+      "frame": {
+        "x": 113,
+        "y": 342,
+        "w": 268,
+        "h": 268
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 268,
+        "h": 268
+      },
+      "sourceSize": {
+        "w": 268,
+        "h": 268
+      }
+    },
+    {
+      "filename": "showdowns/the_undertaker.png",
+      "frame": {
+        "x": 510,
+        "y": 342,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_undertaker.png",
+      "frame": {
+        "x": 655,
+        "y": 342,
+        "w": 218,
+        "h": 218
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 218,
+        "h": 218
+      },
+      "sourceSize": {
+        "w": 218,
+        "h": 218
+      }
+    },
+    {
+      "filename": "showdowns/the_preacher.png",
+      "frame": {
+        "x": 1018,
+        "y": 342,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_preacher.png",
+      "frame": {
+        "x": 1131,
+        "y": 342,
+        "w": 239,
+        "h": 239
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 239,
+        "h": 239
+      },
+      "sourceSize": {
+        "w": 239,
+        "h": 239
+      }
+    },
+    {
+      "filename": "showdowns/the_call_girl.png",
+      "frame": {
+        "x": 2,
+        "y": 682,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_call_girl.png",
+      "frame": {
+        "x": 137,
+        "y": 682,
+        "w": 208,
+        "h": 208
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 208,
+        "h": 208
+      },
+      "sourceSize": {
+        "w": 208,
+        "h": 208
+      }
+    },
+    {
+      "filename": "showdowns/the_trickster.png",
+      "frame": {
+        "x": 510,
+        "y": 682,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_trickster.png",
+      "frame": {
+        "x": 638,
+        "y": 682,
+        "w": 245,
+        "h": 245
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 245,
+        "h": 245
+      },
+      "sourceSize": {
+        "w": 245,
+        "h": 245
+      }
+    },
+    {
+      "filename": "showdowns/the_river.png",
+      "frame": {
+        "x": 1018,
+        "y": 682,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_river.png",
+      "frame": {
+        "x": 1130,
+        "y": 688,
+        "w": 267,
+        "h": 267
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 267,
+        "h": 267
+      },
+      "sourceSize": {
+        "w": 267,
+        "h": 267
+      }
+    },
+    {
+      "filename": "showdowns/the_chain_gang.png",
+      "frame": {
+        "x": 2,
+        "y": 1022,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_chain_gang.png",
+      "frame": {
+        "x": 110,
+        "y": 1022,
+        "w": 246,
+        "h": 246
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 246,
+        "h": 246
+      },
+      "sourceSize": {
+        "w": 246,
+        "h": 246
+      }
+    },
+    {
+      "filename": "showdowns/the_standoff.png",
+      "frame": {
+        "x": 510,
+        "y": 1022,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_standoff.png",
+      "frame": {
+        "x": 650,
+        "y": 1032,
+        "w": 147,
+        "h": 147
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 147,
+        "h": 147
+      },
+      "sourceSize": {
+        "w": 147,
+        "h": 147
+      }
+    },
+    {
+      "filename": "showdowns/the_banker.png",
+      "frame": {
+        "x": 1018,
+        "y": 1022,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_banker.png",
+      "frame": {
+        "x": 1120,
+        "y": 1022,
+        "w": 229,
+        "h": 229
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 229,
+        "h": 229
+      },
+      "sourceSize": {
+        "w": 229,
+        "h": 229
+      }
+    },
+    {
+      "filename": "showdowns/the_bottle.png",
+      "frame": {
+        "x": 2,
+        "y": 1362,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_bottle.png",
+      "frame": {
+        "x": 126,
+        "y": 1362,
+        "w": 266,
+        "h": 266
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 266,
+        "h": 266
+      },
+      "sourceSize": {
+        "w": 266,
+        "h": 266
+      }
+    },
+    {
+      "filename": "showdowns/the_jinx.png",
+      "frame": {
+        "x": 510,
+        "y": 1362,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_jinx.png",
+      "frame": {
+        "x": 570,
+        "y": 1362,
+        "w": 282,
+        "h": 282
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 282,
+        "h": 282
+      },
+      "sourceSize": {
+        "w": 282,
+        "h": 282
+      }
+    },
+    {
+      "filename": "showdowns/the_bank_lien.png",
+      "frame": {
+        "x": 1018,
+        "y": 1362,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_bank_lien.png",
+      "frame": {
+        "x": 1120,
+        "y": 1362,
+        "w": 304,
+        "h": 304
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 304,
+        "h": 304
+      },
+      "sourceSize": {
+        "w": 304,
+        "h": 304
+      }
+    },
+    {
+      "filename": "showdowns/the_bounty.png",
+      "frame": {
+        "x": 2,
+        "y": 1702,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_bounty.png",
+      "frame": {
+        "x": 138,
+        "y": 1702,
+        "w": 244,
+        "h": 244
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 244,
+        "h": 244
+      },
+      "sourceSize": {
+        "w": 244,
+        "h": 244
+      }
+    },
+    {
+      "filename": "showdowns/the_land_slide.png",
+      "frame": {
+        "x": 510,
+        "y": 1702,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_land_slide.png",
+      "frame": {
+        "x": 562,
+        "y": 1702,
+        "w": 286,
+        "h": 286
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 286,
+        "h": 286
+      },
+      "sourceSize": {
+        "w": 286,
+        "h": 286
+      }
+    },
+    {
+      "filename": "showdowns/the_finish_line.png",
+      "frame": {
+        "x": 1018,
+        "y": 1702,
+        "w": 504,
+        "h": 336
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 504,
+        "h": 336
+      },
+      "sourceSize": {
+        "w": 504,
+        "h": 336
+      }
+    },
+    {
+      "filename": "the_finish_line.png",
+      "frame": {
+        "x": 1115,
+        "y": 1702,
+        "w": 269,
+        "h": 269
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 269,
+        "h": 269
+      },
+      "sourceSize": {
+        "w": 269,
+        "h": 269
+      }
+    }
+  ],
+  "meta": {
+    "image": "showdowns.webp",
+    "size": {
+      "w": 1524,
+      "h": 2040
+    }
+  }
+}

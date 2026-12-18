@@ -86,6 +86,20 @@ export function cutRect(g: GameObjects.Graphics, x: number, y: number, w: number
   }
 }
 
+/** Profession art includes a frame. The square cutouts from the Showdown paintings need their own rim. */
+export function fitPortrait(image: GameObjects.Image, plate: GameObjects.Graphics, size: number): void {
+  if (image.texture.key === 'bosses') {
+    const rim = UI.FRONTIER.RIM;
+    const x = Math.round(image.x - size / 2);
+    const y = Math.round(image.y - size / 2);
+    cutRect(plate.fillStyle(TRAIL.SHADE), x, y, size, size, rim);
+    cutRect(plate.fillStyle(TRAIL.BRASS), x + 1, y + 1, size - 2, size - 2, rim - 1);
+    plate.fillStyle(TRAIL.INK).fillRect(x + 2, y + 2, size - 4, size - 4);
+    size -= rim * 2;
+  }
+  image.setScale(size / Math.max(image.width, image.height));
+}
+
 export function rivet(g: GameObjects.Graphics, x: number, y: number, unit = 1): void {
   g.fillStyle(TRAIL.SHADE).fillRect(x - 2 * unit, y - 2 * unit, 5 * unit, 6 * unit);
   g.fillStyle(TRAIL.BRASS).fillRect(x - 2 * unit, y - 2 * unit, 5 * unit, 4 * unit);

@@ -291,23 +291,23 @@ export class RoundInfoPanel extends GameObjects.Container {
 
   private landscape(a: Area, caption: boolean) {
     const img = this.boss
-      ? this.scene.add.image(0, 0, 'bosses', this.boss.id + '.png')
+      ? this.scene.add.image(0, 0, 'bosses', 'showdowns/' + this.boss.id + '.png')
       : this.config.round === 2
         ? this.scene.add.image(0, 0, 'trail_events', 'river_crossing.png')
         : this.scene.add.image(0, 0, gameRoundBackgroundTextureKey(1));
-    this.add(printImage(img, a, this.boss ? 0.32 : 0.5));
+    const focus = this.boss ? { x: M.SHOWDOWN_FOCUS_X[this.boss.id], y: M.SHOWDOWN_FOCUS_Y } : undefined;
+    this.add(printImage(img, a, focus));
     if (caption) this.add(trailShade(this.scene, 'caption', a));
   }
 
   private column() {
     const { scene, width: w, height: h, config } = this;
     const cx = w / 2;
-    const compact = config.compact || h < UI.RUN.SUMMARY_SPLIT_H || w < F.MENU_WING * 3;
+    const compact = config.compact || h < UI.RUN.SUMMARY_SPLIT_H || w < M.COMPACT_COL_W;
     const gap = compact ? M.ART_PAD : M.PAD;
     const hasActions = this.play || this.reroll;
     const actionsH = hasActions ? R.TOUCH + gap : 0;
     const statsH = compact ? M.SCORE_COMPACT_H : M.SCORE_H;
-    const footerH = this.boss ? (compact ? M.SCORE_H : M.SCORE_H + F.PAD) : M.FOOTER;
     // Align landmarks and targets across the three columns, including the boss stop.
     const artH = Math.floor(
       Math.min(h * 0.46, h - gap * 3 - statsH - (config.showActions ? R.TOUCH + gap : 0) - M.SCORE_H),
@@ -315,15 +315,20 @@ export class RoundInfoPanel extends GameObjects.Container {
     const art = { x: M.ART_PAD, y: M.ART_PAD, w: w - 2 * M.ART_PAD, h: artH - M.ART_PAD };
     this.landscape(art, true);
     const plate = scene.add.graphics();
-    const status = trailText(scene, 0, 0, config.round + '  ·  ' + states[config.state].toUpperCase(), M.MICRO, {
+    // Leave the middle of the picture clear even in the narrow Journey Info cards.
+    const narrow = w < M.COMPACT_COL_W;
+    const state = states[config.state].toUpperCase();
+    const status = trailText(scene, 0, 0, narrow ? state : config.round + '  ·  ' + state, M.MICRO, {
       color: this.current ? TRAIL.GREEN : TRAIL.TEXT,
-      tracking: 1,
+      tracking: narrow ? 0 : 1,
     });
-    const idW = status.width + F.GUTTER;
+    const idW = status.width + (narrow ? M.PAD : F.GUTTER);
+    const idH = narrow ? M.LABEL_H : M.STATE_H;
+    const inset = narrow ? M.ART_PAD + F.RIM : M.PAD;
     plate.fillStyle(this.current ? TRAIL.FELT : TRAIL.INK, 0.94);
-    cutRect(plate, M.PAD, M.PAD, idW, M.STATE_H, F.RIM);
+    cutRect(plate, inset, inset, idW, idH, F.RIM);
     plate.fillStyle(this.current ? TRAIL.LIGHT : TRAIL.EDGE).fillRect(art.x, artH, art.w, 1);
-    this.add([plate, status.setPosition(M.PAD + idW / 2, M.PAD + M.STATE_H / 2)]);
+    this.add([plate, status.setPosition(inset + idW / 2, inset + idH / 2)]);
     this.add(
       heading(
         scene,
@@ -354,6 +359,7 @@ export class RoundInfoPanel extends GameObjects.Container {
       this.add(trailIcon(scene, 'coin', cx - reward.displayWidth / 2 - R.MOBILE_GAP, reward.y, R.MINI_ICON));
     }
     this.add(reward);
+    const footerH = this.boss ? contentBottom - statsY - statsH : M.FOOTER;
     const footer = {
       x: M.PAD,
       y: Math.floor((contentBottom - footerH + statsY + statsH) / 2),
@@ -471,6 +477,9 @@ export class RoundInfoPanel extends GameObjects.Container {
     });
     const label = paragraph(this.scene, centerX(a), a.y + M.LABEL_H, a.w, this.boss.description, M.LABEL);
     label.setScale(Math.min(label.scale, (a.h - M.LABEL_H) / label.height));
+    const offset = Math.floor((a.h - M.LABEL_H - label.displayHeight) / 2);
+    name.y += offset;
+    label.y += offset;
     this.add([name, label]);
   }
 

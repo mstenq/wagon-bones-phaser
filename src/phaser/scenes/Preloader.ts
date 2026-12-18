@@ -37,7 +37,10 @@ export class Preloader extends Scene {
     });
 
     // Menu / shop / game-round backgrounds
-    this.load.image('bg_main_menu', 'assets/backgrounds/main-menu.png');
+    this.load.image('bg_main_menu', 'assets/title/menu.webp');
+    this.load.image('bg_main_menu_square', 'assets/title/menu-square.webp');
+    this.load.image('bg_main_menu_tall', 'assets/title/menu-tall.webp');
+    this.load.image('menu_wordmark', 'assets/title/wordmark.webp');
     this.load.image('bg_shop', 'assets/backgrounds/shop.png');
     for (let i = 1; i <= GAMEPLAY.ROUND_BACKGROUND_COUNT; i++) {
       this.load.image(gameRoundBackgroundTextureKey(i), gameRoundBackgroundPath(i));
@@ -85,8 +88,8 @@ export class Preloader extends Scene {
     // Load professions from TexturePacker single-atlas JSON
     this.load.atlas('professions', 'assets/professions/professions.png', 'assets/professions/professions.json');
 
-    // Load boss portraits from TexturePacker single-atlas JSON
-    this.load.atlas('bosses', 'assets/bosses/bosses.png', 'assets/bosses/bosses.json');
+    // Square portraits for the HUD and full scenes for Showdown cards.
+    this.load.atlas('bosses', 'assets/bosses/showdowns.webp', 'assets/bosses/showdowns.json');
 
     // Load trail tag icons from TexturePacker single-atlas JSON
     this.load.atlas('trail_tags', 'assets/trail-tags/trail-tags.png', 'assets/trail-tags/trail-tags.json');
