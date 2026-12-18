@@ -70,7 +70,11 @@ import {
 } from '../game/equipmentUnlock';
 import { enhancementMatchesTarget, hasAlchemyKit } from '../game/alchemyKit';
 import { getDominantEnhancementDisplayNames } from '../game/dominantEnhancement';
-import { getMostUsedSupplyNames, resolveWantedPosterTargetHand } from '../game/handStatsHelpers';
+import {
+  countDiscoveredTrailGuideTypes,
+  getMostUsedSupplyNames,
+  resolveWantedPosterTargetHand,
+} from '../game/handStatsHelpers';
 
 /** Card-bar alert wiggle when an effect's ready-to-use condition is met */
 export type EquipmentAlertType = 'firstDay' | 'lastDay' | 'readyToSell' | 'everyNthHand';
@@ -2574,10 +2578,7 @@ const items: ItemDef[] = [
     effectType: 'TRAIL_ALMANAC_MONEY',
     effectParams: { value: 1 },
     display: (_round, player) => {
-      let discoveredCount = 0;
-      for (const stats of Object.values(player.handStats)) {
-        if (stats.level > 1) discoveredCount++;
-      }
+      const discoveredCount = countDiscoveredTrailGuideTypes(player.handStats);
       return {
         hint: [[money(`+$${discoveredCount}`), condition('trail guides')]],
         tooltip: [

@@ -11,6 +11,7 @@ import { resolveEquipmentList } from './store/resolve';
 import { selectProfession, selectRoundReward } from './store/selectors/runSelectors';
 import { forEachEquipmentScoring } from './effects/helpers';
 import { resolveEffectParam, savingsAccountEligibleBalance } from './effectParams';
+import { countDiscoveredTrailGuideTypes } from './handStatsHelpers';
 
 /** Target miles for a leg/round (difficulty scaling, permit shortcuts, round multiplier). */
 export function computeTargetMiles(
@@ -100,10 +101,7 @@ export function computePayoutBreakdown(
       equipmentMoney += base + perBoss * bossesDefeated;
     }
     if (equip.def.effectType === 'TRAIL_ALMANAC_MONEY') {
-      let discoveredCount = 0;
-      for (const stats of Object.values(state.handStats)) {
-        if (stats.level > 1) discoveredCount++;
-      }
+      const discoveredCount = countDiscoveredTrailGuideTypes(state.handStats);
       equipmentMoney += ((equip.def.effectParams.value as number) ?? 1) * discoveredCount;
     }
   }

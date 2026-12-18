@@ -65,7 +65,7 @@ import { DiceEnhancement, HandType } from '../types';
 import { getItemDisplayContext } from '../displayContext';
 import supplyCardsData from '../../data/supply_cards';
 import trailGuidesData from '../../data/trail_guides';
-import { getHandByType } from '../../data/hands';
+import { getHandByType, getSecretHandTypes } from '../../data/hands';
 import { filterSpawnableTrailGuides } from '../trailGuideSpawn';
 import frontierEncountersData from '../../data/frontier_encounters';
 
@@ -1064,8 +1064,10 @@ describe('frontier encounter wiring and raid rules', () => {
     expect(player.trailEventModifiers.handSizePenalty).toBe(0);
   });
 
-  test('spiritual journey upgrades all hands via consumable execution path', () => {
+  test('spiritual journey upgrades all discovered hands via consumable execution path', () => {
     const player = resetPlayerState();
+    const secretHands = getSecretHandTypes();
+    const discoveredHands = Object.values(HandType).filter((handType) => !secretHands.includes(handType));
     const beforeLevels = new Map(
       Object.values(HandType).map((handType) => [handType, player.getHandStats(handType).level]),
     );
@@ -1074,10 +1076,24 @@ describe('frontier encounter wiring and raid rules', () => {
     const result = executeConsumableEffect(createConsumableInstance(def));
 
     expect(result.success).toBe(true);
-    expect(result.handUpgrades?.length).toBe(Object.values(HandType).length);
-    for (const handType of Object.values(HandType)) {
+    expect(result.handUpgrades?.length).toBe(discoveredHands.length);
+    for (const handType of discoveredHands) {
       expect(player.getHandStats(handType).level).toBe((beforeLevels.get(handType) ?? 0) + 1);
     }
+    for (const handType of secretHands) {
+      expect(player.getHandStats(handType).level).toBe(beforeLevels.get(handType) ?? 1);
+    }
+  });
+
+  test('spiritual journey upgrades a secret hand once it is played this run', () => {
+    const player = resetPlayerState();
+    player.recordHandPlayed(HandType.FLUSH);
+    const before = player.getHandStats(HandType.FLUSH).level;
+
+    executeConsumableEffect(createConsumableInstance(getFrontierDefById('spiritual_journey')!));
+
+    expect(player.getHandStats(HandType.FLUSH).level).toBe(before + 1);
+    expect(player.getHandStats(HandType.FLUSH_FIVE).level).toBe(1);
   });
 
   test('all frontier cards are wired to diceSelection, instantEffect, or explicit handlers', () => {

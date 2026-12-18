@@ -81,6 +81,7 @@ export interface ConsumableInstance {
 import supplyCardsData, { type SupplyCardDef } from '../data/supply_cards';
 import trailGuidesData, { type TrailGuideDef } from '../data/trail_guides';
 import { filterSpawnableTrailGuides } from './trailGuideSpawn';
+import { getSpawnableHandTypes } from './handStatsHelpers';
 import frontierEncountersData, { type FrontierEncounterDef } from '../data/frontier_encounters';
 const SUPPLY_CARDS = supplyCardsData;
 const TRAIL_GUIDES = trailGuidesData;
@@ -829,9 +830,10 @@ export function applyRunInstantEffect(
   }
 }
 
+/** Upgrade every hand type discovered this run (secret hands stay locked until scored). */
 function createAllHandUpgrades(): HandUpgradeInfo[] {
   const upgrades: HandUpgradeInfo[] = [];
-  for (const type of Object.values(HandType)) {
+  for (const type of getSpawnableHandTypes(getRunState().handStats)) {
     const stats = selectHandStats(getRunState(), type);
     const handDef = HAND_TABLE.find((h) => h.type === type)!;
     const oldLevel = stats.level;

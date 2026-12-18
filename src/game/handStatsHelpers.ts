@@ -49,6 +49,17 @@ export function isHandTypeSpawnableThisRun(handType: HandType, handStats: Record
   return (handStats[handType]?.timesPlayed ?? 0) > 0;
 }
 
+/** Trail guide types discovered this run: upgraded hands, excluding secret hands not yet scored this run. */
+export function countDiscoveredTrailGuideTypes(handStats: Record<HandType, HandStats>): number {
+  let count = 0;
+  for (const type of Object.values(HandType)) {
+    if ((handStats[type]?.level ?? 1) <= 1) continue;
+    if (!isHandTypeSpawnableThisRun(type, handStats)) continue;
+    count++;
+  }
+  return count;
+}
+
 export function getSpawnableHandTypes(handStats: Record<HandType, HandStats>): HandType[] {
   return Object.values(HandType).filter((ht) => isHandTypeSpawnableThisRun(ht, handStats));
 }

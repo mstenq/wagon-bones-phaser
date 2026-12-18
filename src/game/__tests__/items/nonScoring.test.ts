@@ -34,7 +34,13 @@ import {
   processEquipmentOnShopEnd,
   processEquipmentOnPackSkipped,
 } from '../../EquipmentEffects';
-import { getRandomSupplyDef, createConsumableInstance, getSupplyDefById } from '../../ConsumablesSystem';
+import {
+  getRandomSupplyDef,
+  createConsumableInstance,
+  getSupplyDefById,
+  getFrontierDefById,
+  useConsumableDirectly,
+} from '../../ConsumablesSystem';
 import { resolveChance, resolveEffectParam } from '../../effectParams';
 import { HandType } from '../../types';
 import { GAMEPLAY } from '../../Constants';
@@ -1258,6 +1264,31 @@ describe('TRAIL_ALMANAC_MONEY: Trail Almanac', () => {
     const { player } = setupGame({ equipment: [item('trail_almanac')] });
     const payout = player.calculatePayout(0, 0);
     expect(payout.equipmentMoney).toBe(0);
+  });
+  test('Spiritual Journey only counts the 9 discovered hand types', () => {
+    const { player } = setupGame({ equipment: [item('trail_almanac')] });
+    useConsumableDirectly(getFrontierDefById('spiritual_journey')!);
+
+    // The 4 secret flush hands were never played this run
+    expect(player.calculatePayout(0, 0).equipmentMoney).toBe(9);
+  });
+
+  test('counts a secret hand type once it is played this run', () => {
+    const { player } = setupGame({ equipment: [item('trail_almanac')] });
+    player.recordHandPlayed(HandType.FLUSH);
+    useConsumableDirectly(getFrontierDefById('spiritual_journey')!);
+
+    expect(player.calculatePayout(0, 0).equipmentMoney).toBe(10);
+  });
+
+  test('ignores an upgraded secret hand type not yet played this run', () => {
+    const { player } = setupGame({ equipment: [item('trail_almanac')] });
+    // Surveyor tag can roll any hand type, including undiscovered secret hands
+    player.upgradeHandLevel(HandType.FLUSH_FIVE);
+    expect(player.calculatePayout(0, 0).equipmentMoney).toBe(0);
+
+    player.recordHandPlayed(HandType.FLUSH_FIVE);
+    expect(player.calculatePayout(0, 0).equipmentMoney).toBe(1);
   });
 });
 
