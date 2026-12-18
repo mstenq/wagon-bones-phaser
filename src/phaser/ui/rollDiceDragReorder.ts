@@ -1,7 +1,7 @@
 // ─── Roll-row dice drag-to-reorder (touch-safe manual pointer tracking) ───
 
 import * as Phaser from 'phaser';
-import { ANIM } from '../../game/Constants';
+import { ANIM, UI } from '../../game/Constants';
 import { DiceSprite } from './DiceSprite';
 import { createHorizontalDragReorder, type HorizontalDragReorder } from './horizontalDragReorder';
 
@@ -15,7 +15,7 @@ export type RollDiceDragReorderDeps = {
   getArcOffset: (index: number, count: number, scale?: number) => { y: number; rotation: number };
   isDieLifted: (sprite: DiceSprite) => boolean;
   syncRolledDiceFromSprites: () => void;
-  onTouchTap: (sprite: DiceSprite) => void;
+  onTouchTap: (sprite: DiceSprite, held: boolean) => void;
   onDragBegin: () => void;
   canStart: (sprite: DiceSprite) => boolean;
   canTap: () => boolean;
@@ -91,8 +91,11 @@ export class RollDiceDragReorder {
         deps.syncRolledDiceFromSprites();
       },
       playSettleSound: true,
-      onTap: (sprite) => {
-        if (deps.canTap()) deps.onTouchTap(sprite);
+      // A release is a tap only if the drag threshold was never crossed. Holding
+      // still to lock must not fire when the player pauses before reordering.
+      onTap: (sprite, pointer) => {
+        if (pointer.wasCanceled || !deps.canTap()) return;
+        deps.onTouchTap(sprite, pointer.getDuration() >= UI.RUN.HOLD_TO_LOCK_MS);
       },
       canTap: () => deps.canTap(),
     });

@@ -1,10 +1,10 @@
 // ─── Roll-phase score-slot dots below the dice row backdrop ───
 
 import type { Scene } from 'phaser';
-import { COLORS, UI } from '../../../game/Constants';
+import { diamond } from '../../ui/trailArt';
+import { TRAIL, UI } from '../../../game/Constants';
 
 const DOT_DEPTH = 9;
-const DOT_WHITE = COLORS.SIDEBAR_SECTION_BORDER;
 
 export type DiceSelectionDotsSync = {
   centerX: number;
@@ -45,7 +45,7 @@ export class DiceSelectionDots {
     this.ensureSlotCount(slotCount);
     this.root.setVisible(true);
 
-    const spacing = UI.DICE_SELECTION_DOT_GAP;
+    const spacing = UI.RUN.TRAY_MARKER_SPACING;
     const totalWidth = slotCount <= 1 ? 0 : (slotCount - 1) * spacing;
     const startX = centerX - totalWidth / 2;
 
@@ -120,18 +120,18 @@ export class DiceSelectionDots {
   }
 
   private drawDot(gfx: Phaser.GameObjects.Graphics, filled: boolean, overLimit: boolean): void {
-    gfx.clear();
-    const radius = UI.DICE_SELECTION_DOT_RADIUS;
-    const stroke = UI.DICE_SELECTION_DOT_STROKE;
-    const color = filled && overLimit ? COLORS.ERROR_RED : DOT_WHITE;
-
+    const g = gfx.clear();
+    const r = UI.RUN.TRAY_MARKER_RADIUS;
+    g.fillStyle(TRAIL.SHADE);
+    diamond(g, 0, 1, r + 2);
+    g.fillStyle(overLimit ? TRAIL.RED : filled ? TRAIL.LIGHT : TRAIL.BRASS);
+    diamond(g, 0, 0, r);
     if (filled) {
-      gfx.fillStyle(color, 1);
-      gfx.fillCircle(0, 0, radius);
+      g.fillStyle(TRAIL.PAPER).fillRect(-1, -4, 3, 3);
+    } else {
+      g.fillStyle(TRAIL.INK);
+      diamond(g, 0, 0, r - 2);
     }
-
-    gfx.lineStyle(stroke, color, 1);
-    gfx.strokeCircle(0, 0, radius);
   }
 
   private playFillGrow(container: Phaser.GameObjects.Container): void {

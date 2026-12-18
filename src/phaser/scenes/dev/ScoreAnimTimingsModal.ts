@@ -1,32 +1,23 @@
-// ─── Score animation timings modal ───
-
 import { GameObjects, Scene } from 'phaser';
+import { UI } from '../../../game/Constants';
 import {
   applyScoreAnimSpeedPreset,
+  buildScoreAnimTimingsForPreset,
+  getScoreAnimTimings,
   SCORE_ANIM_SPEED_PRESETS,
   SCORE_ANIM_SPEED_PRESET_LABELS,
-  type ScoreAnimSpeedPreset,
+  type ScoreAnimTimings,
 } from '../../../game/ScoreAnimTimings';
-import { Button } from '../../ui/Button';
-import { createModalBackButton, createModalShell, finalizeModal } from '../../ui/modalShell';
+import { cell, sign } from '../../ui/frontier';
+import { createModalBackButton, createModalShell, finalizeModal, wireModalBackdropDismiss } from '../../ui/modalShell';
 import { ScoreAnimTimingsPanel } from './scoreAnimTimingsPanel';
 
 export interface ScoreAnimTimingsModalOptions {
   onBack: () => void;
 }
-
-const PRESET_BTN_H = 34;
-const PRESET_ROW_GAP = 8;
-/** Space reserved below the timings panel for gap + Back button. */
-const FOOTER_H = 68;
-const TITLE_Y = 28;
-const TITLE_FONT_HALF = 12;
-const TITLE_BOTTOM_GAP = 16;
-
+const C = UI.CABINET;
+const R = UI.RUN;
 export class ScoreAnimTimingsModal extends GameObjects.Container {
-  private timingsPanel: ScoreAnimTimingsPanel | null = null;
-  private presetButtons: Button[] = [];
-
   constructor(
     scene: Scene,
     contentX: number,
@@ -36,66 +27,58 @@ export class ScoreAnimTimingsModal extends GameObjects.Container {
     contentY = 0,
   ) {
     super(scene, 0, 0);
-
-    const panelWidthRatio = 0.58;
-    const pad = 12;
     const { layout, dim, panel, title } = createModalShell(scene, 'Score Animation', {
       contentX,
       width,
       height,
       contentY,
-      panelHeight: Math.min(height - 24, 720),
-      panelMaxWidth: Math.min(560, Math.floor(width * panelWidthRatio)),
+      panelHeight: Math.min(height - 2 * R.COMPACT_PAD, C.PRESETS_H),
+      panelMaxWidth: C.PRESETS_W,
+      panelWidthInset: UI.DIALOG.MARGIN,
     });
-    const { panelX, panelY, panelW, panelH } = layout;
-
-    this.add([dim, panel, title]);
-
-    const presetY = panelY + TITLE_Y + TITLE_FONT_HALF + TITLE_BOTTOM_GAP + PRESET_BTN_H / 2;
-    const presetGap = 6;
-    const presetW =
-      (panelW - pad * 2 - presetGap * (SCORE_ANIM_SPEED_PRESETS.length - 1)) / SCORE_ANIM_SPEED_PRESETS.length;
-
-    SCORE_ANIM_SPEED_PRESETS.forEach((preset, index) => {
-      const cx = panelX + pad + presetW / 2 + index * (presetW + presetGap);
-      const btn = new Button(scene, cx, presetY, SCORE_ANIM_SPEED_PRESET_LABELS[preset], {
-        variant: 'secondary',
-        width: presetW,
-        height: PRESET_BTN_H,
-      });
-      btn.onClick(() => this.applyPreset(preset));
-      this.presetButtons.push(btn);
+    const { panelX: x, panelY: y, panelW: w, panelH: h } = layout;
+    this.add([dim, wireModalBackdropDismiss(dim, () => this.destroy(), layout, scene), panel, title]);
+    const bar = { x: x + C.PAD, y: y + C.OPTIONS_HEAD, w: w - 2 * C.PAD, h: R.TOUCH };
+    const row = SCORE_ANIM_SPEED_PRESETS.map((preset, i) => {
+      const bounds = cell(bar, SCORE_ANIM_SPEED_PRESETS.length, i, R.MOBILE_GAP);
+      const btn = sign(
+        scene,
+        bounds,
+        SCORE_ANIM_SPEED_PRESET_LABELS[preset],
+        'secondary',
+        () => {
+          applyScoreAnimSpeedPreset(preset);
+          editor.refreshInputs();
+          refresh();
+        },
+        undefined,
+        C.LABEL,
+      );
       this.add(btn);
+      return btn;
     });
-
-    const panelTop = presetY + PRESET_BTN_H / 2 + PRESET_ROW_GAP;
-    const panelBounds = {
-      x: panelX + pad,
-      y: panelTop,
-      width: panelW - pad * 2,
-      height: panelY + panelH - FOOTER_H - panelTop,
+    const refresh = () => {
+      const current = getScoreAnimTimings();
+      const keys = Object.keys(current) as (keyof ScoreAnimTimings)[];
+      row.forEach((button, i) => {
+        const values = buildScoreAnimTimingsForPreset(SCORE_ANIM_SPEED_PRESETS[i]);
+        button.setVariant(keys.every((key) => current[key] === values[key]) ? 'primary' : 'secondary');
+      });
     };
-    this.timingsPanel = new ScoreAnimTimingsPanel(scene, panelBounds);
-
-    const backBtn = createModalBackButton(scene, layout, () => {
-      this.destroy();
-      options.onBack();
-    });
-    this.add(backBtn);
-
+    const top = bar.y + bar.h + C.GAP;
+    const editor = new ScoreAnimTimingsPanel(
+      scene,
+      { x: bar.x, y: top, w: bar.w, h: y + h - C.OPTIONS_FOOT - top },
+      refresh,
+    );
+    this.once('destroy', () => editor.destroy());
+    refresh();
+    this.add(
+      createModalBackButton(scene, layout, () => {
+        this.destroy();
+        options.onBack();
+      }),
+    );
     finalizeModal(this, scene);
-  }
-
-  private applyPreset(preset: ScoreAnimSpeedPreset): void {
-    applyScoreAnimSpeedPreset(preset);
-    this.timingsPanel?.refreshInputs();
-  }
-
-  destroy(fromScene?: boolean): void {
-    for (const btn of this.presetButtons) btn.destroy();
-    this.presetButtons = [];
-    this.timingsPanel?.destroy();
-    this.timingsPanel = null;
-    super.destroy(fromScene);
   }
 }

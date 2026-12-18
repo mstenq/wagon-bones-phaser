@@ -1,7 +1,8 @@
 // ─── ItemCard shared types ───
 
-import type { ItemAura, EquipmentInstance } from '../../../game/ItemsSystem';
-import type { ItemDisplayResult } from '../../../game/ItemsSystem';
+import type { ButtonVariant } from '../buttonTheme';
+import type { PackCategory } from '../../../data/packs';
+import type { ItemAura, EquipmentInstance, ItemDisplayResult } from '../../../game/ItemsSystem';
 import type { CardTemplate } from '../../../data/items';
 import type { RoundHintContext, ItemDisplayContext } from '../../../game/displayContext';
 
@@ -11,6 +12,7 @@ export interface CardData {
   name: string;
   cost?: number;
   rarity?: string;
+  category?: PackCategory;
   aura?: ItemAura | null;
   cardTemplate?: CardTemplate;
   display: (round: RoundHintContext | null, player: ItemDisplayContext) => ItemDisplayResult;
@@ -41,6 +43,15 @@ export interface ItemCardOptions {
   equipment?: EquipmentInstance;
 }
 
+/** Actions on an owned card. Targeting keeps the controls visible and clears space for dice. */
+export interface InventoryAction {
+  label: string;
+  variant?: ButtonVariant;
+  disabled?: boolean;
+  targeting?: boolean;
+  callback: () => void;
+}
+
 export interface CardActionTabConfig {
   label: string;
   color: number;
@@ -50,12 +61,6 @@ export interface CardActionTabConfig {
   position?: 'bottom';
   /** Grayed-out tab with no action (e.g. cursed equipment) */
   disabled?: boolean;
-}
-
-export interface SegmentRenderMetrics {
-  fontSize: number;
-  padX: number;
-  padY: number;
 }
 
 export interface CardTextureSource {
@@ -75,11 +80,9 @@ export const RARITY_LABELS: Record<string, string> = {
   uncommon: 'Uncommon',
   rare: 'Rare',
   legendary: 'Legendary',
-};
-
-export const RARITY_LABEL_COLORS: Record<string, string> = {
-  common: '#88aa88',
-  uncommon: '#8888cc',
-  rare: '#ccaa44',
-  legendary: '#cc66aa',
+  permit: 'Permit',
+  pack: 'Booster Pack',
+  supply: 'Supply',
+  trail_guide: 'Trail Guide',
+  frontier: 'Frontier',
 };

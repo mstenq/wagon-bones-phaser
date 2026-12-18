@@ -178,7 +178,9 @@ export function formatLoadedOddsLabel(
   denominator: number,
   equipment: { def: { effectType: string } }[],
 ): string {
-  return `${baseNumerator * getLoadedDiceMultiplier(equipment)} in ${denominator}`;
+  // Multiple copies can boost the roll past certainty. Keep the displayed ratio meaningful.
+  const numerator = Math.min(denominator, baseNumerator * getLoadedDiceMultiplier(equipment));
+  return `${numerator} in ${denominator}`;
 }
 
 export function hasGamblersDiceCup(equipment: { def: { effectType: string } }[]): boolean {

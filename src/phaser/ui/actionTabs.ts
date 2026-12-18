@@ -2,7 +2,7 @@
 
 import * as Phaser from 'phaser';
 import { GameObjects, Scene } from 'phaser';
-import { UI } from '../../game/Constants';
+import { FONTS, TRAIL, UI } from '../../game/Constants';
 import type { CardActionTabConfig } from './itemCard/itemCardTypes';
 
 export interface ActionTabsLayout {
@@ -56,7 +56,8 @@ function resolveSideTabPosition(
 ): SideTabDirection {
   const matrix = parent.getWorldTransformMatrix();
   const centerX = matrix.tx;
-  const scaleX = matrix.scaleX;
+  // Choose a side that still fits once the selection lift has finished.
+  const scaleX = Math.max(matrix.scaleX, UI.MARKET.OPEN_SCALE);
   const worldHalfW = tabAnchorX * scaleX;
   const worldTabW = tabW * scaleX;
   const margin = UI.ACTION_TAB_SCREEN_MARGIN;
@@ -101,7 +102,8 @@ export function createActionTabs(options: ActionTabsOptions): ActionTabsHandle {
 
   let actionTabs: ActionTabInstance[] = [];
   let tabsVisible = false;
-  let tabLiftAmount = 0;
+  let restingY: number | null = null;
+  let liftTween: Phaser.Tweens.Tween | null = null;
   let lastSideTabW: number = UI.ACTION_TAB_MIN_SIZE;
 
   const handle: ActionTabsHandle = {
@@ -129,7 +131,7 @@ export function createActionTabs(options: ActionTabsOptions): ActionTabsHandle {
 
       if (bottomTabs.length > 0) {
         const btabH = clampTabSize(30 * scale);
-        const btabW = Math.round(layout.cardW * 0.8);
+        const btabW = Math.max(UI.MARKET.BUY_TAB_W, Math.round(layout.cardW * 0.9));
 
         for (let i = 0; i < bottomTabs.length; i++) {
           const cfg = bottomTabs[i]!;
@@ -139,62 +141,34 @@ export function createActionTabs(options: ActionTabsOptions): ActionTabsHandle {
           const tabY = hh + btabH * i;
 
           const bg = scene.add.graphics();
-          bg.fillStyle(cfg.color, 0.95);
-          bg.fillRoundedRect(-btabW / 2, tabY, btabW, btabH, {
-            tl: 0,
-            tr: 0,
-            bl: tabRadius,
-            br: tabRadius,
-          });
-          bg.lineStyle(1, 0xffffff, 0.2);
-          bg.strokeRoundedRect(-btabW / 2, tabY, btabW, btabH, {
-            tl: 0,
-            tr: 0,
-            bl: tabRadius,
-            br: tabRadius,
-          });
-          tabContainer.add(bg);
-
+          const redraw = (hover: boolean) => {
+            const color = hover ? Phaser.Display.Color.ValueToColor(cfg.color).lighten(12).color : cfg.color;
+            bg.clear()
+              .fillStyle(TRAIL.SHADE)
+              .fillRoundedRect(-btabW / 2, tabY, btabW, btabH + 3, tabRadius);
+            bg.fillStyle(color).fillRoundedRect(-btabW / 2, tabY, btabW, btabH, tabRadius);
+            bg.fillStyle(TRAIL.PAPER, 0.45).fillRect(-btabW / 2 + tabRadius, tabY + 1, btabW - tabRadius * 2, 2);
+          };
+          redraw(false);
           const label = scene.add
             .text(0, tabY + btabH / 2, cfg.label, {
-              fontFamily: 'sans-serif',
-              fontSize: `${fontSize}px`,
-              fontStyle: 'bold',
-              color: cfg.textColor ?? '#ffffff',
+              fontFamily: FONTS.TITLE,
+              fontSize: Math.max(fontSize, UI.RUN.FONT_BODY) + 'px',
+              color: cfg.textColor ?? TRAIL.TEXT,
               align: 'center',
+              resolution: 2,
             })
             .setOrigin(0.5);
-          tabContainer.add(label);
-
-          tabContainer.setSize(btabW, btabH);
-          tabContainer.setInteractive(
-            new Phaser.Geom.Rectangle(0, tabY + btabH / 2, btabW, btabH),
-            Phaser.Geom.Rectangle.Contains,
-          );
-
-          tabContainer.on('pointerover', () => {
-            bg.clear();
-            bg.fillStyle(Phaser.Display.Color.ValueToColor(cfg.color).lighten(20).color, 0.95);
-            bg.fillRoundedRect(-btabW / 2, tabY, btabW, btabH, { tl: 0, tr: 0, bl: tabRadius, br: tabRadius });
-            bg.lineStyle(1, 0xffffff, 0.4);
-            bg.strokeRoundedRect(-btabW / 2, tabY, btabW, btabH, { tl: 0, tr: 0, bl: tabRadius, br: tabRadius });
-          });
-
-          tabContainer.on('pointerout', () => {
-            bg.clear();
-            bg.fillStyle(cfg.color, 0.95);
-            bg.fillRoundedRect(-btabW / 2, tabY, btabW, btabH, { tl: 0, tr: 0, bl: tabRadius, br: tabRadius });
-            bg.lineStyle(1, 0xffffff, 0.2);
-            bg.strokeRoundedRect(-btabW / 2, tabY, btabW, btabH, { tl: 0, tr: 0, bl: tabRadius, br: tabRadius });
-          });
-
+          const zone = scene.add.zone(0, tabY + btabH / 2, btabW, btabH);
+          tabContainer.add([bg, label, zone]);
           if (!cfg.disabled) {
-            tabContainer.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+            zone.setInteractive({ useHandCursor: true });
+            zone.on('pointerover', () => redraw(true));
+            zone.on('pointerout', () => redraw(false));
+            zone.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
               pointer.event?.stopPropagation();
               cfg.callback();
             });
-          } else {
-            tabContainer.disableInteractive();
           }
 
           parent.add(tabContainer);
@@ -204,10 +178,11 @@ export function createActionTabs(options: ActionTabsOptions): ActionTabsHandle {
 
         if (liftParentForBottomTabs) {
           const liftAmount = bottomTabs.length * btabH;
-          tabLiftAmount = liftAmount;
-          scene.tweens.add({
+          restingY ??= parent.y;
+          liftTween?.stop();
+          liftTween = scene.tweens.add({
             targets: parent,
-            y: parent.y - liftAmount,
+            y: restingY - liftAmount,
             duration: 200,
             ease: 'Back.easeOut',
           });
@@ -243,8 +218,8 @@ export function createActionTabs(options: ActionTabsOptions): ActionTabsHandle {
 
           const label = scene.add
             .text(labelX, tabY + tabH / 2, cfg.label, {
-              fontFamily: 'sans-serif',
-              fontSize: `${fontSize}px`,
+              fontFamily: FONTS.TITLE,
+              fontSize: Math.max(fontSize, UI.RUN.TAB_FONT_MIN) + 'px',
               color: cfg.textColor ?? '#ffffff',
               align: 'center',
               lineSpacing: -2,
@@ -308,18 +283,23 @@ export function createActionTabs(options: ActionTabsOptions): ActionTabsHandle {
       if (!tabsVisible) return;
       tabsVisible = false;
 
-      if (tabLiftAmount > 0) {
+      if (restingY !== null) {
+        liftTween?.stop();
         if (animate) {
-          scene.tweens.add({
+          liftTween = scene.tweens.add({
             targets: parent,
-            y: parent.y + tabLiftAmount,
+            y: restingY,
             duration: 150,
             ease: 'Power2',
+            onComplete: () => {
+              restingY = null;
+              liftTween = null;
+            },
           });
         } else {
-          parent.y += tabLiftAmount;
+          parent.y = restingY;
+          restingY = null;
         }
-        tabLiftAmount = 0;
       }
 
       if (animate && actionTabs.length > 0) {

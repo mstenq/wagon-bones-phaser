@@ -6,6 +6,7 @@ import type { ConsumableUseMode } from './consumableTypes';
 import type { DiceSelectionEffectParams, DiceSelectionEffectType } from '../game/DiceSelectionSystem';
 import type { ItemDisplayContext, RoundHintContext } from '../game/displayContextTypes';
 import type { HintSegment } from './items';
+import { getDiceStickerById, type DiceStickerId } from './dice_stickers';
 
 // ─── Types ───
 
@@ -44,66 +45,57 @@ export interface FrontierEncounterDef {
 
 // ─── Encounter Definitions ───
 
+const segment = (text: string, style: HintSegment['style'] = 'text'): HintSegment => ({ text, style });
+
+/** Use the same live effect text on the card, the die, and its shop preview. */
+function stickerEncounter(sticker: DiceStickerId): Pick<FrontierEncounterDef, 'display' | 'diceSelection'> {
+  const info = getDiceStickerById(sticker)!;
+  return {
+    diceSelection: { drawCount: 5, pickCount: 1, effectType: 'ADD_STICKER', effectParams: { sticker } },
+    display: (_round, player) => [
+      [segment('Give one die a'), segment(info.name, 'condition'), segment('sticker.')],
+      ...(info.tooltip?.(player) ?? [[segment(info.description)]]),
+    ],
+  };
+}
+
 const frontierEncounters: FrontierEncounterDef[] = [
   {
     id: 'gold_rush',
     name: 'Gold Rush',
     description: 'Add golden dollar sticker to one die. Dice with golden dollar give $3 when scored.',
     useMode: 'visible_dice',
-    diceSelection: {
-      drawCount: 5,
-      pickCount: 1,
-      effectType: 'ADD_STICKER',
-      effectParams: { sticker: 'golden_dollar' },
-    },
+    ...stickerEncounter('golden_dollar'),
   },
   {
     id: 'snake_oil_salesman',
     name: 'Snake Oil Salesman',
     description: 'Add purple flower sticker to one die',
     useMode: 'visible_dice',
-    diceSelection: {
-      drawCount: 5,
-      pickCount: 1,
-      effectType: 'ADD_STICKER',
-      effectParams: { sticker: 'purple_flower' },
-    },
+    ...stickerEncounter('purple_flower'),
   },
   {
     id: 'spirit_guide',
     name: 'Spirit Guide',
-    description: 'Add blue moon sticker to one die. Dice with blue moon when held in hand at round end, gain a trail guide for the winning hand.',
+    description:
+      'Add blue moon sticker to one die. Dice with blue moon when held in hand at round end, gain a trail guide for the winning hand.',
     useMode: 'visible_dice',
-    diceSelection: {
-      drawCount: 5,
-      pickCount: 1,
-      effectType: 'ADD_STICKER',
-      effectParams: { sticker: 'blue_moon' },
-    },
+    ...stickerEncounter('blue_moon'),
   },
   {
     id: 'deputize',
     name: 'Deputize',
     description: 'Add red bullet sticker to one die. Dice with red bullet trigger twice.',
     useMode: 'visible_dice',
-    diceSelection: {
-      drawCount: 5,
-      pickCount: 1,
-      effectType: 'ADD_STICKER',
-      effectParams: { sticker: 'red_bullet' },
-    },
+    ...stickerEncounter('red_bullet'),
   },
   {
     id: 'swamp_fever',
     name: 'Swamp Fever',
-    description: 'Add green contagion sticker to one die. Dice with contagion have a 50% chance to spread enhancements to adjacent dice.',
+    description:
+      'Add green contagion sticker to one die. Dice with contagion have a 50% chance to spread enhancements to adjacent dice.',
     useMode: 'visible_dice',
-    diceSelection: {
-      drawCount: 5,
-      pickCount: 1,
-      effectType: 'ADD_STICKER',
-      effectParams: { sticker: 'green_contagion' },
-    },
+    ...stickerEncounter('green_contagion'),
   },
   {
     id: 'blood_moon',
@@ -128,6 +120,7 @@ const frontierEncounters: FrontierEncounterDef[] = [
     id: 'raid',
     name: 'Raid',
     description: 'Destroy 5 random dice from active pool, gain $20',
+    display: () => [[segment('Destroy up to 5 random visible dice to earn'), segment('$20', 'money'), segment('.')]],
     useMode: 'visible_dice',
   },
   {
@@ -160,6 +153,7 @@ const frontierEncounters: FrontierEncounterDef[] = [
     id: 'magic_beans',
     name: 'Magic Beans',
     description: 'Create rare item, money is set to $0',
+    display: () => [[segment('Create a rare item and set your balance to'), segment('$0', 'money'), segment('.')]],
     useMode: 'any_time',
     shopBuyAndUse: true,
     instantEffect: {
@@ -200,6 +194,9 @@ const frontierEncounters: FrontierEncounterDef[] = [
     id: 'echo_of_the_damned',
     name: 'Echo of the Damned',
     description: 'Your next played hand retriggers all scoring dice (stacks)',
+    display: () => [
+      [segment('Retrigger', 'retrigger'), segment('all scoring dice on your next hand. This effect stacks.')],
+    ],
     useMode: 'any_time',
     shopBuyAndUse: true,
   },

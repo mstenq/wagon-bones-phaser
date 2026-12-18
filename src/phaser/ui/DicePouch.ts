@@ -1,71 +1,85 @@
-// ─── DicePouch ───
-// Bottom-right indicator showing dice collection count (available/total).
-// Clicking opens a modal to view all dice with filter toggles.
-
-import * as Phaser from 'phaser';
-import { GameObjects, Scene } from 'phaser';
-import { COLORS, TEXT_COLORS, FONTS, UI } from '../../game/Constants';
+// The bag's top left remains the deal animation anchor. Only the artwork moves.
+import { GameObjects, Scene, type Input } from 'phaser';
+import { ANIM, TRAIL, UI } from '../../game/Constants';
 import { runStore } from '../../game/store/runStore';
 import { selectDicePouchCounts } from '../../game/store/selectors/uiSelectors';
 import { bindGameObject } from '../store/subscribe';
+import { prefersReducedMotion } from './buttonTheme';
+import { DICE_ATLAS_KEY } from './diceAssets';
+import { fitText, inset, trailIcon, trailText } from './trailArt';
+
+const P = UI.POUCH_ICON;
 
 export class DicePouch extends GameObjects.Container {
-  private bg: GameObjects.Graphics;
-  private countText: GameObjects.Text;
-  private onClick: (() => void) | null = null;
+  private onClick?: () => void;
 
   constructor(scene: Scene, x: number, y: number) {
     super(scene, x, y);
     const size = UI.POUCH_SIZE;
-
-    this.bg = scene.add.graphics();
-    this.add(this.bg);
-
-    this.drawBg(false);
-
-    // Dice icon (emoji or text)
-    const icon = scene.add
-      .text(size / 2, size / 2 - 8, '🎲', {
-        fontSize: '22px',
-      })
-      .setOrigin(0.5);
-    this.add(icon);
-
-    // Count text
-    this.countText = scene.add
-      .text(size / 2, size / 2 + 14, '0/0', {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '11px',
-        color: TEXT_COLORS.SECONDARY,
-      })
-      .setOrigin(0.5);
-    this.add(this.countText);
-
-    this.setSize(size, size);
-    // Container input origin is center-based; graphics are drawn from local (0, 0).
-    this.setInteractive(new Phaser.Geom.Rectangle(size / 2, size / 2, size, size), Phaser.Geom.Rectangle.Contains);
-
-    this.on('pointerover', () => this.drawBg(true));
-    this.on('pointerout', () => this.drawBg(false));
-    this.on('pointerdown', () => {
-      if (this.onClick) this.onClick();
-    });
-
-    this.setDepth(150);
+    this.setSize(size, size).setDepth(UI.POUCH_DEPTH);
     scene.add.existing(this);
 
-    bindGameObject(this, runStore, selectDicePouchCounts, (counts) => {
-      this.countText.setText(`${counts.available}/${counts.total}`);
-    });
-  }
+    const bg = scene.add.graphics();
+    const bag = trailIcon(scene, 'pouch', Math.round(size * P.BAG_X), Math.round(size * P.BAG_Y), P.BAG_SIZE);
+    const die = scene.add.image(
+      Math.round(size * P.DIE_X),
+      Math.round(size * P.DIE_Y),
+      DICE_ATLAS_KEY,
+      'standard-12.png',
+    );
+    die.setDisplaySize(P.DIE_SIZE, P.DIE_SIZE);
+    const count = trailText(scene, size / 2, size * P.COUNT_Y, '', P.COUNT_SIZE);
+    const hit = scene.add.zone(size / 2, size / 2, size, size).setInteractive({ useHandCursor: true });
+    this.add([bg, bag, die, count, hit]);
 
-  private drawBg(hover: boolean): void {
-    const size = UI.POUCH_SIZE;
-    this.bg.clear();
-    this.bg.fillStyle(hover ? COLORS.BTN_HOVER : COLORS.SIDEBAR_SECTION, 1);
-    this.bg.fillRoundedRect(0, 0, size, size, 8);
-    this.bg.lineStyle(1, COLORS.SIDEBAR_SECTION_BORDER, 0.8);
-    this.bg.strokeRoundedRect(0, 0, size, size, 8);
+    const baseY = die.y;
+    const hint = scene.add.container(size - P.HOVER_W, -P.HOVER_H - UI.RUN.GAP).setVisible(false);
+    const hintBg = scene.add.graphics();
+    inset(hintBg, 0, 0, P.HOVER_W, P.HOVER_H, TRAIL.INK, TRAIL.BRASS);
+    const title = trailText(scene, P.HOVER_W / 2, P.HOVER_H / 3, 'Dice Pouch', UI.RUN.FONT_BODY, { color: TRAIL.GOLD });
+    const details = trailText(scene, P.HOVER_W / 2, (2 * P.HOVER_H) / 3, '', UI.RUN.FONT_LABEL);
+    hint.add([hintBg, title, details]);
+    this.add(hint);
+
+    const paint = (hover: boolean) => {
+      hint.setVisible(hover);
+      inset(bg.clear(), 0, 0, size, size, hover ? TRAIL.LEATHER : TRAIL.INK, hover ? TRAIL.LIGHT : TRAIL.BRASS);
+      if (prefersReducedMotion()) return;
+      scene.tweens.killTweensOf(die);
+      scene.tweens.add({
+        targets: die,
+        y: baseY - (hover ? P.LIFT : 0),
+        angle: hover ? P.TILT : 0,
+        duration: ANIM.POUCH_HOVER_MS,
+        ease: 'Back.easeOut',
+      });
+    };
+    inset(bg, 0, 0, size, size, TRAIL.INK, TRAIL.BRASS);
+    hit.on('pointerover', (pointer: Input.Pointer) => {
+      if (!pointer.wasTouch) paint(true);
+    });
+    hit.on('pointerout', () => paint(false));
+    hit.on('pointerdown', () => {
+      paint(false);
+      this.onClick?.();
+    });
+
+    bindGameObject(this, runStore, selectDicePouchCounts, ({ available, total }) => {
+      const label = available + '/' + total;
+      if (label === count.text) return;
+      const pulse = count.text.length > 0 && !prefersReducedMotion();
+      scene.tweens.killTweensOf(count);
+      fitText(count.setText(label), size - UI.RUN.MOBILE_GAP);
+      fitText(details.setText(available + ' available  ·  ' + (total - available) + ' spent'), P.HOVER_W - UI.RUN.GAP);
+      if (pulse)
+        scene.tweens.add({
+          targets: count,
+          scale: count.scale * ANIM.HUD_POP_SCALE,
+          duration: ANIM.POUCH_PULSE_MS,
+          yoyo: true,
+          ease: 'Sine.easeOut',
+        });
+    });
   }
 
   setClickCallback(cb: () => void): void {

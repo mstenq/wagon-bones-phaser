@@ -1,7 +1,6 @@
-// ─── Score animation timings panel (HTML inputs) ───
-
+// Native numeric inputs keep tab navigation, number pads and text selection intact.
 import type { Scene } from 'phaser';
-import { FONTS, TEXT_COLORS } from '../../../game/Constants';
+import { UI } from '../../../game/Constants';
 import {
   DEFAULT_SCORE_ANIM_TIMINGS,
   getScoreAnimTimings,
@@ -9,282 +8,130 @@ import {
   SCORE_ANIM_TIMING_GROUPS,
   type ScoreAnimTimings,
 } from '../../../game/ScoreAnimTimings';
+import type { Area } from '../../ui/frontier';
 
-export interface ScoreAnimTimingsPanelBounds {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-type PanelRow = {
-  key: keyof ScoreAnimTimings;
-  input: HTMLInputElement;
-};
-
-const MUTED = '#9a9ab0';
-const LABEL = '#e0e0ec';
-const SECTION = '#e8c547';
-const BORDER = '#3a3a55';
-const DEFAULT_HINT = '#7ab87a';
-
-function formatTimingDefault(key: keyof ScoreAnimTimings, unit?: string): string {
-  const value = DEFAULT_SCORE_ANIM_TIMINGS[key];
-  if (unit) return `Default: ${value} ${unit}`;
-  return `Default: ${value}`;
-}
+type Timing = keyof ScoreAnimTimings;
 
 export class ScoreAnimTimingsPanel {
-  private readonly scene: Scene;
-  private readonly container: HTMLDivElement;
-  private readonly scroll: HTMLDivElement;
-  private readonly rows: PanelRow[] = [];
-  private bounds: ScoreAnimTimingsPanelBounds;
-  private resizeHandler: (() => void) | null = null;
+  private readonly panel = document.createElement('div');
+  private readonly release: () => void;
+  private closing = false;
+  private readonly fields = new Map<Timing, HTMLInputElement>();
 
-  constructor(scene: Scene, bounds: ScoreAnimTimingsPanelBounds) {
-    this.scene = scene;
-    this.bounds = bounds;
-
-    const parent = scene.game.canvas.parentElement ?? document.body;
-    this.container = document.createElement('div');
-    this.container.style.position = 'absolute';
-    this.container.style.boxSizing = 'border-box';
-    this.container.style.background = 'rgba(12, 12, 24, 0.94)';
-    this.container.style.border = `1px solid ${BORDER}`;
-    this.container.style.borderRadius = '8px';
-    this.container.style.padding = '10px 10px 8px';
-    this.container.style.display = 'flex';
-    this.container.style.flexDirection = 'column';
-    this.container.style.zIndex = '20';
-    this.container.style.pointerEvents = 'auto';
-
-    const title = document.createElement('div');
-    title.textContent = 'Score animation timings';
-    title.style.fontFamily = FONTS.HEADING;
-    title.style.fontSize = '15px';
-    title.style.color = SECTION;
-    title.style.marginBottom = '4px';
-    this.container.appendChild(title);
-
-    const subtitle = document.createElement('div');
-    subtitle.textContent =
-      'Changes save automatically. Groups are ordered by how often you’ll touch them during a hand.';
-    subtitle.style.fontFamily = FONTS.PRIMARY;
-    subtitle.style.fontSize = '12px';
-    subtitle.style.color = MUTED;
-    subtitle.style.lineHeight = '1.35';
-    subtitle.style.marginBottom = '10px';
-    this.container.appendChild(subtitle);
-
-    this.scroll = document.createElement('div');
-    this.scroll.style.flex = '1';
-    this.scroll.style.minHeight = '0';
-    this.scroll.style.overflowY = 'auto';
-    this.scroll.style.paddingRight = '6px';
-    this.container.appendChild(this.scroll);
-
+  constructor(scene: Scene, box: Area, changed: () => void) {
+    const canvas = scene.game.canvas;
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = rect.width / scene.scale.width;
+    const scaleY = rect.height / scene.scale.height;
+    this.panel.className = 'score-timings';
+    this.panel.setAttribute('role', 'group');
+    this.panel.setAttribute('aria-label', 'Score animation timings');
+    Object.assign(this.panel.style, {
+      left: rect.left + box.x * scaleX + 'px',
+      top: rect.top + box.y * scaleY + 'px',
+      width: box.w * scaleX + 'px',
+      height: box.h * scaleY + 'px',
+    });
+    // Keep the native scroll layer clipped to the cutout above the game canvas.
+    const scroll = document.createElement('div');
+    scroll.className = 'score-timings-list';
+    this.panel.append(scroll);
+    const note = document.createElement('p');
+    note.textContent = 'Changes save automatically. Choosing a speed resets custom timings.';
+    scroll.append(note);
     for (const group of SCORE_ANIM_TIMING_GROUPS) {
-      this.appendGroup(group.title, group.blurb, group.fields);
-    }
-
-    parent.appendChild(this.container);
-    this.syncInputsFromStore();
-    this.applyBounds();
-
-    this.resizeHandler = () => this.applyBounds();
-    this.scene.scale.on('resize', this.resizeHandler);
-    this.scene.events.once('shutdown', () => this.destroy());
-  }
-
-  setBounds(bounds: ScoreAnimTimingsPanelBounds): void {
-    this.bounds = bounds;
-    this.applyBounds();
-  }
-
-  refreshInputs(): void {
-    this.syncInputsFromStore();
-  }
-
-  resetToDefaults(): void {
-    patchScoreAnimTimings({ ...DEFAULT_SCORE_ANIM_TIMINGS });
-    this.syncInputsFromStore();
-  }
-
-  destroy(): void {
-    if (this.resizeHandler) {
-      this.scene.scale.off('resize', this.resizeHandler);
-      this.resizeHandler = null;
-    }
-    this.container.remove();
-  }
-
-  private appendGroup(
-    title: string,
-    blurb: string | undefined,
-    fields: (typeof SCORE_ANIM_TIMING_GROUPS)[number]['fields'],
-  ): void {
-    const section = document.createElement('section');
-    section.style.marginBottom = '14px';
-    section.style.paddingBottom = '10px';
-    section.style.borderBottom = `1px solid ${BORDER}`;
-
-    const heading = document.createElement('div');
-    heading.textContent = title;
-    heading.style.fontFamily = FONTS.HEADING;
-    heading.style.fontSize = '13px';
-    heading.style.fontWeight = '700';
-    heading.style.color = SECTION;
-    heading.style.marginBottom = blurb ? '4px' : '8px';
-    section.appendChild(heading);
-
-    if (blurb) {
-      const intro = document.createElement('div');
-      intro.textContent = blurb;
-      intro.style.fontFamily = FONTS.PRIMARY;
-      intro.style.fontSize = '11px';
-      intro.style.color = MUTED;
-      intro.style.lineHeight = '1.4';
-      intro.style.marginBottom = '8px';
-      section.appendChild(intro);
-    }
-
-    for (const field of fields) {
-      section.appendChild(this.createFieldRow(field.key, field.title, field.description, field.unit));
-    }
-
-    this.scroll.appendChild(section);
-  }
-
-  private createFieldRow(
-    key: keyof ScoreAnimTimings,
-    title: string,
-    description: string,
-    unit?: string,
-  ): HTMLDivElement {
-    const row = document.createElement('div');
-    row.style.display = 'grid';
-    row.style.gridTemplateColumns = '1fr 76px';
-    row.style.gap = '6px 10px';
-    row.style.alignItems = 'start';
-    row.style.marginBottom = '10px';
-    row.style.padding = '8px';
-    row.style.borderRadius = '6px';
-    row.style.background = 'rgba(255, 255, 255, 0.03)';
-
-    const textCol = document.createElement('div');
-
-    const titleRow = document.createElement('div');
-    titleRow.style.display = 'flex';
-    titleRow.style.alignItems = 'baseline';
-    titleRow.style.gap = '6px';
-    titleRow.style.flexWrap = 'wrap';
-
-    const label = document.createElement('div');
-    label.textContent = title;
-    label.style.fontFamily = FONTS.PRIMARY;
-    label.style.fontSize = '13px';
-    label.style.fontWeight = '600';
-    label.style.color = LABEL;
-    label.style.lineHeight = '1.25';
-    titleRow.appendChild(label);
-
-    const keyHint = document.createElement('code');
-    keyHint.textContent = key;
-    keyHint.style.fontFamily = 'monospace';
-    keyHint.style.fontSize = '10px';
-    keyHint.style.color = '#6e6e88';
-    keyHint.style.wordBreak = 'break-all';
-    titleRow.appendChild(keyHint);
-
-    textCol.appendChild(titleRow);
-
-    const help = document.createElement('div');
-    help.textContent = description;
-    help.style.fontFamily = FONTS.PRIMARY;
-    help.style.fontSize = '11px';
-    help.style.color = MUTED;
-    help.style.lineHeight = '1.4';
-    help.style.marginTop = '4px';
-    textCol.appendChild(help);
-
-    const defaultHint = document.createElement('div');
-    defaultHint.textContent = formatTimingDefault(key, unit);
-    defaultHint.style.fontFamily = FONTS.PRIMARY;
-    defaultHint.style.fontSize = '11px';
-    defaultHint.style.fontWeight = '600';
-    defaultHint.style.color = DEFAULT_HINT;
-    defaultHint.style.lineHeight = '1.35';
-    defaultHint.style.marginTop = '4px';
-    textCol.appendChild(defaultHint);
-
-    row.appendChild(textCol);
-
-    const inputWrap = document.createElement('div');
-    inputWrap.style.display = 'flex';
-    inputWrap.style.flexDirection = 'column';
-    inputWrap.style.alignItems = 'stretch';
-    inputWrap.style.gap = '3px';
-
-    const input = document.createElement('input');
-    input.type = 'number';
-    input.step = 'any';
-    input.title = key;
-    input.style.width = '100%';
-    input.style.boxSizing = 'border-box';
-    input.style.padding = '5px 6px';
-    input.style.border = '1px solid #555577';
-    input.style.borderRadius = '4px';
-    input.style.background = '#1a1a2e';
-    input.style.color = TEXT_COLORS.PRIMARY;
-    input.style.fontFamily = 'monospace';
-    input.style.fontSize = '12px';
-
-    if (unit) {
-      const unitLabel = document.createElement('div');
-      unitLabel.textContent = unit;
-      unitLabel.style.fontFamily = FONTS.PRIMARY;
-      unitLabel.style.fontSize = '10px';
-      unitLabel.style.color = '#6e6e88';
-      unitLabel.style.textAlign = 'center';
-      inputWrap.appendChild(input);
-      inputWrap.appendChild(unitLabel);
-    } else {
-      inputWrap.appendChild(input);
-    }
-
-    const applyValue = () => {
-      const parsed = Number(input.value);
-      if (!Number.isFinite(parsed)) {
-        input.value = String(getScoreAnimTimings()[key]);
-        return;
+      const section = document.createElement('section');
+      const title = document.createElement('h3');
+      title.textContent = group.title;
+      section.append(title);
+      if (group.blurb) {
+        const intro = document.createElement('p');
+        intro.textContent = group.blurb;
+        section.append(intro);
       }
-      patchScoreAnimTimings({ [key]: parsed });
-    };
-
-    input.addEventListener('change', applyValue);
-    input.addEventListener('blur', applyValue);
-
-    row.appendChild(inputWrap);
-    this.rows.push({ key, input });
-    return row;
-  }
-
-  private syncInputsFromStore(): void {
-    const timings = getScoreAnimTimings();
-    for (const row of this.rows) {
-      row.input.value = String(timings[row.key]);
+      for (const { key, title, description, unit } of group.fields) {
+        const row = document.createElement('label');
+        const text = document.createElement('span');
+        const name = document.createElement('strong');
+        name.textContent = title;
+        name.title = key;
+        const hint = document.createElement('small');
+        hint.textContent = 'Default ' + DEFAULT_SCORE_ANIM_TIMINGS[key] + (unit ? ' ' + unit : '');
+        text.append(name, document.createTextNode(description), hint);
+        const field = document.createElement('span');
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.step = 'any';
+        input.inputMode = 'decimal';
+        input.title = key;
+        input.setAttribute('aria-label', unit ? title + ' (' + unit + ')' : title);
+        const commit = () => {
+          const current = getScoreAnimTimings()[key];
+          if (!input.value || !Number.isFinite(input.valueAsNumber)) {
+            input.value = String(current);
+            return;
+          }
+          if (input.valueAsNumber === current) return;
+          patchScoreAnimTimings({ [key]: input.valueAsNumber });
+          input.value = String(getScoreAnimTimings()[key]);
+          if (!this.closing) changed();
+        };
+        input.addEventListener('change', commit);
+        input.addEventListener('blur', commit);
+        field.append(input);
+        if (unit) field.append(document.createTextNode(unit));
+        row.append(text, field);
+        section.append(row);
+        this.fields.set(key, input);
+      }
+      scroll.append(section);
     }
+    const parent = canvas.parentElement;
+    (parent ?? document.body).append(this.panel);
+    // A phone keyboard changes viewport height. Keep the game scene mounted
+    // while its native field is being edited and resize just the scrolling list.
+    const previousHeight = parent?.style.height;
+    const viewport = window.visualViewport;
+    const sync = () => {
+      const field = document.activeElement;
+      const keyboard = field instanceof HTMLInputElement && this.panel.contains(field);
+      const bottom = viewport ? viewport.height + viewport.offsetTop : window.innerHeight;
+      const fullTop = canvas.getBoundingClientRect().top + box.y * scaleY;
+      const top = keyboard ? Math.max(0, Math.min(fullTop, bottom - UI.CABINET.INTRO_H * 2)) : fullTop;
+      const height = Math.min(box.h * scaleY, Math.max(UI.RUN.TOUCH, bottom - top - UI.RUN.MOBILE_GAP));
+      this.panel.style.top = top + 'px';
+      this.panel.style.height = height + 'px';
+      if (keyboard) {
+        const fieldRect = field.getBoundingClientRect();
+        if (fieldRect.bottom > top + height || fieldRect.top < top) {
+          scroll.scrollTop += fieldRect.top - top - height / 2 + fieldRect.height / 2;
+        }
+      }
+    };
+    this.panel.addEventListener('focusin', () => {
+      if (parent) parent.style.height = rect.height + 'px';
+      sync();
+    });
+    window.addEventListener('resize', sync);
+    viewport?.addEventListener('resize', sync);
+    viewport?.addEventListener('scroll', sync);
+    this.release = () => {
+      window.removeEventListener('resize', sync);
+      viewport?.removeEventListener('resize', sync);
+      viewport?.removeEventListener('scroll', sync);
+      if (parent) parent.style.height = previousHeight ?? '';
+    };
+    this.refreshInputs();
   }
 
-  private applyBounds(): void {
-    const parent = this.scene.game.canvas.parentElement ?? document.body;
-    const containerRect = parent.getBoundingClientRect();
-    const canvasRect = this.scene.game.canvas.getBoundingClientRect();
+  refreshInputs() {
+    const values = getScoreAnimTimings();
+    for (const [key, input] of this.fields) input.value = String(values[key]);
+  }
 
-    this.container.style.left = `${canvasRect.left - containerRect.left + this.bounds.x}px`;
-    this.container.style.top = `${canvasRect.top - containerRect.top + this.bounds.y}px`;
-    this.container.style.width = `${this.bounds.width}px`;
-    this.container.style.height = `${this.bounds.height}px`;
+  destroy() {
+    this.closing = true;
+    this.release();
+    this.panel.remove();
   }
 }

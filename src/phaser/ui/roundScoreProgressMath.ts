@@ -25,10 +25,10 @@ export interface StackedScoreProgressState extends ScoreProgressState {
   multiplierLabel: number | null;
 }
 
-/** Golden-angle hue step — maximally distinct saturated tiers without a fixed palette cap. */
+/** Golden-angle hue step — maximally distinct tiers without a fixed palette cap. */
 const SCORE_PROGRESS_HUE_STEP = 137.508;
-const SCORE_PROGRESS_BASE_HUE = 120;
-const SCORE_PROGRESS_SATURATION = 0.94;
+const SCORE_PROGRESS_BASE_HUE = 148;
+const SCORE_PROGRESS_SATURATION = 0.53;
 const SCORE_PROGRESS_LIGHTNESS = 0.5;
 
 function hslToColor(hueDeg: number, saturation: number, lightness: number): number {

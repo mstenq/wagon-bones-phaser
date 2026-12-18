@@ -15,6 +15,7 @@ import { D } from '../../decimal';
 import { processEquipmentOnHandPlayed, processEquipmentOnRoundStart } from '../../EquipmentEffects';
 import { HandType } from '../../types';
 import { getRunState } from '../../store/runStore';
+import { getItemDisplayContext } from '../../displayContext';
 import { progressionActions } from '../../store/actions/progressionActions';
 import { getSecretHandTypes } from '../../../data/hands';
 import { getSpawnableHandTypes, resolveWantedPosterTargetHand } from '../../handStatsHelpers';
@@ -404,6 +405,19 @@ describe('HAND_TIMES_PLAYED_MULT: Trail Journal', () => {
 // ─── WANTED_HAND_MONEY: Wanted Poster ───
 
 describe('WANTED_HAND_MONEY: Wanted Poster', () => {
+  test('shows the live bounty and keeps the Hunter bonus separate from the base reward', () => {
+    for (const profession of ['farmer', 'hunter']) {
+      const poster = item('wanted_poster');
+      const { game } = setupGame({ profession, equipment: [poster] });
+      game.startRound();
+      const display = poster.def.display(null, getItemDisplayContext());
+      expect(display.hint[0][0].text).toBe(profession === 'hunter' ? '$8' : '$4');
+      expect(display.tooltip[0].find((s) => s.style === 'money')?.text).toBe('$4');
+      expect(display.tooltip[0].find((s) => s.style === 'condition')?.text).toBe(display.hint[1][0].text);
+      expect(display.professionBonus?.find((s) => s.style === 'money')?.text).toBe('$8');
+    }
+  });
+
   test('earns $4 when hand matches target', () => {
     const inst = item('wanted_poster');
     const handTypes = Object.values(HandType);

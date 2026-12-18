@@ -1,1329 +1,551 @@
-// ─── Sidebar ───
-// Balatro-style left panel showing game state info.
-// Used in both ShopScene and GameScene for consistency.
-
-import * as Phaser from 'phaser';
-import { GameObjects, Scene } from 'phaser';
-import { COLORS, TEXT_COLORS, FONTS, UI, GAMEPLAY, TEXTURES } from '../../game/Constants';
-import { formatScoreComponent, formatMult } from '../../game/formatScore';
-import { milesFromSave } from '../../game/scoreMath';
+// The same run ledger is a cabinet on desktop and a two-row strip on phones.
+// Route, cash, hand and effects are independent. Only play listens to live hand previews.
+import { GameObjects, Scene, type Input } from 'phaser';
+import { ANIM, FONTS, GAMEPLAY, ROUND_NAMES, TRAIL, UI, type LayoutMode } from '../../game/Constants';
 import type { DecimalSource } from '../../game/decimal';
-import type { ProfessionDef } from '../../data/professions';
-import type { BossDef } from '../../game/types';
-import { runStore } from '../../game/store/runStore';
+import { formatScore } from '../../game/formatScore';
+import { getRunState, runStore } from '../../game/store/runStore';
 import { roundStore } from '../../game/store/roundStore';
 import { getRunProfession } from '../../game/store/runReads';
 import { selectRunSidebarModel, selectSidebarOverlayRevision } from '../../game/store/selectors/uiSelectors';
 import { selectRoundTotalMiles } from '../../game/store/selectors/roundSelectors';
-import { RoundScoreProgress } from './RoundScoreProgress';
+import { selectRoundReward, selectTargetMiles } from '../../game/store/selectors/runSelectors';
+import { bindGameObject } from '../store/subscribe';
 import { Button } from './Button';
+import { prefersReducedMotion } from './buttonTheme';
 import { addDifficultyImage, getDifficultyDef } from './DifficultyAssets';
 import { DifficultyTooltip } from './DifficultyTooltip';
-import { bindGameObject } from '../store/subscribe';
-import type { RunStatusTrait } from '../../game/runStatusTraits';
-import type { LayoutMode } from '../../game/Constants';
+import { RoundScoreProgress } from './RoundScoreProgress';
+import { HandScore } from './HandScore';
+import type { LayoutMetrics } from './runLayout';
+import { fitText, flourish, inset, rivet, trailIcon, trailShade, trailText } from './trailArt';
 
-export interface SidebarData {
-  /** Title shown at top: "SHOP", "The Inspector", etc. */
-  title: string;
-  /** Current round/leg score */
-  roundScore: DecimalSource;
-  /** Miles base value */
-  milesBase: DecimalSource | number;
-  /** Multiplier value */
-  mult: DecimalSource;
-  /** Travel days remaining */
-  daysRemaining: number;
-  /** Rerolls remaining */
-  rerolls: number;
-  /** Current leg number */
-  leg: number;
-  /** Total legs */
-  totalLegs: number;
-  /** Current round within leg */
-  round?: number;
-  /** Total rounds per leg */
-  totalRounds?: number;
-  /** Target miles for this leg */
-  targetMiles: DecimalSource;
-  /** Hand name to display (e.g. "Full House") */
-  handName?: string;
-  /** Hand level */
-  handLevel?: number;
-  /** Active boss (boss round) — shows portrait + effect description */
-  boss?: BossDef | null;
-  /** Consumable / run buffs and debuffs (sidebar status panels) */
-  statusTraits?: RunStatusTrait[];
+type RunModel = ReturnType<typeof selectRunSidebarModel>;
+const R = UI.RUN;
+const ROUTE_ART = ['beautiful_sunset.png', 'calm_river.png', 'strangers_ahead.png'];
+
+function worldCenter(text: GameObjects.Text) {
+  const { tx, ty } = text.getWorldTransformMatrix();
+  return { x: tx, y: ty };
 }
 
 export class Sidebar extends GameObjects.Container {
-  private bg: GameObjects.Graphics;
-  private sidebarWidth: number;
-  private barHeight: number;
-  private layoutMode: LayoutMode;
+  private readonly mobile: boolean;
+  private readonly betweenRounds: boolean;
+  private readonly shop: boolean;
+  private readonly short: boolean;
+  private readonly difficultyTooltip = new DifficultyTooltip();
+  private readonly panel: GameObjects.Graphics;
+  private readonly effects: GameObjects.Container;
+  private effectBounds?: { x: number; y: number; w: number; h: number };
+  private effectKey = '';
+  private badge?: GameObjects.Graphics;
+  private progress?: RoundScoreProgress;
+  private score?: HandScore;
+  private days?: GameObjects.Text;
+  private rerolls?: GameObjects.Text;
+  private nextTarget?: GameObjects.Text;
+  private balance: GameObjects.Text;
+  private cashW: number;
+  private onJourneyInfo?: () => void;
+  private onOptions?: () => void;
+  private onModifiers?: () => void;
 
-  // Text elements for updating
-  private titleText: GameObjects.Text;
-  private scoreProgress!: RoundScoreProgress;
-  private handNameText: GameObjects.Text;
-  private milesBaseText: GameObjects.Text;
-  private multText: GameObjects.Text;
-  private daysText: GameObjects.Text;
-  private rerollsText: GameObjects.Text;
-  private moneyText: GameObjects.Text;
-  private legText: GameObjects.Text;
-
-  private journeyInfoBtn: Button;
-  private optionsBtn: Button;
-
-  private mainContentContainer: GameObjects.Container;
-  private professionContainer: GameObjects.Container;
-  private bossPanelHeight: number = 0;
-  private bossContainer: GameObjects.Container;
-  private contentStartY: number = 0;
-  private bossDescText: GameObjects.Text | null = null;
-  private statusPanelsContainer: GameObjects.Container;
-  private statusPanelsTotalHeight = 0;
-  private modifiersIndicator: GameObjects.Container | null = null;
-  private profBtnCX = 0;
-  private profBtnCY = 0;
-  private profBtnSize = 0;
-  private profImg: GameObjects.Image | null = null;
-  private profHitZone: GameObjects.Zone | null = null;
-  private topBarBoss: BossDef | null = null;
-  private topBarTraits: RunStatusTrait[] = [];
-  private profTooltip: GameObjects.Container | null = null;
-  private difficultyTooltip = new DifficultyTooltip();
-  private difficultyIcon: GameObjects.Image | null = null;
-  private titleIconHit: GameObjects.Zone | null = null;
-  private titleSectionY = 0;
-  private titleSectionH = 44;
-
-  private onJourneyInfo: (() => void) | null = null;
-  private onOptions: (() => void) | null = null;
-  private onModifiersModal: (() => void) | null = null;
-  private subscribedDifficulty = 1;
-
-  /** Y coordinate of the hand display area in sidebar space (for upgrade animation positioning) */
-  private handDisplayY: number = 0;
-  private handDisplayLocalY: number = 0;
-
-  constructor(scene: Scene, width: number, height: number, layoutMode: LayoutMode = 'sidebar') {
+  constructor(scene: Scene, metrics: LayoutMetrics, title?: string) {
     super(scene, 0, 0);
-    this.sidebarWidth = width;
-    this.barHeight = height;
-    this.layoutMode = layoutMode;
+    this.mobile = metrics.layoutMode === 'topbar';
+    this.shop = metrics.surface === 'shop';
+    this.betweenRounds = metrics.surface !== 'play';
+    this.short = !this.mobile && metrics.height <= R.SHORT_H;
+    this.setSize(this.mobile ? metrics.width : metrics.sidebarW, this.mobile ? metrics.topBarH : metrics.height);
+    this.panel = scene.add.graphics();
+    this.effects = scene.add.container();
+    this.add(scene.add.tileSprite(0, 0, this.width, this.height, 'trail_wood').setOrigin(0));
+    this.add(this.panel);
+    this.drawEdge();
+    const model = selectRunSidebarModel();
+    const route = model.boss?.name ?? ROUND_NAMES[model.round - 1];
+    const heading = metrics.surface === 'other' && title ? title : route;
+    if (this.mobile) this.buildTopBar(model, heading);
+    else this.buildRail(model, heading);
+    this.add(this.effects);
 
-    this.bg = scene.add.graphics();
-    this.add(this.bg);
-
-    this.drawBackground(width, height);
-    if (layoutMode === 'topbar') {
-      this.buildTopBarContent(scene, width, height);
-    } else {
-      this.buildSidebarContent(scene, width, height);
-    }
-
-    this.setDepth(UI.SIDEBAR_DEPTH);
-    this.setScrollFactor(0);
+    this.setDepth(UI.SIDEBAR_DEPTH).setScrollFactor(0);
     scene.add.existing(this);
-  }
-
-  getLayoutMode(): LayoutMode {
-    return this.layoutMode;
-  }
-
-  getTopBarHeight(): number {
-    return this.layoutMode === 'topbar' ? this.barHeight : 0;
-  }
-
-  /**
-   * Adds a tileable textured panel plus an optional rounded border to `parent`.
-   * Phaser 4 geometry masks are Canvas-only, so the tile keeps square corners;
-   * the rounded border stroke (drawn in the panel's own color family) hides the
-   * tiny corner overshoot.
-   */
-  private texturePanel(
-    parent: GameObjects.Container,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    textureKey: string,
-    opts: { radius?: number; border?: number; borderAlpha?: number; alpha?: number } = {},
-  ): GameObjects.TileSprite {
-    const radius = opts.radius ?? UI.SIDEBAR_PANEL_RADIUS;
-    const tile = this.scene.add.tileSprite(x, y, w, h, textureKey).setOrigin(0, 0);
-    tile.setAlpha(opts.alpha ?? 1);
-    parent.add(tile);
-
-    if (opts.border !== undefined) {
-      const border = this.scene.add.graphics();
-      border.lineStyle(1, opts.border, opts.borderAlpha ?? 0.8);
-      border.strokeRoundedRect(x, y, w, h, radius);
-      parent.add(border);
-    }
-
-    return tile;
-  }
-
-  private scoreProgressPanelOpts(): {
-    border: number;
-    borderAlpha: number;
-    alpha: number;
-    radius: number;
-  } {
-    return {
-      border: COLORS.SIDEBAR_SECTION_BORDER,
-      borderAlpha: COLORS.SIDEBAR_SECTION_BORDER_ALPHA,
-      alpha: 0.25,
-      radius: 0,
-    };
-  }
-
-  /** Portrait top bar: difficulty + phase title | meta | journey | menu | profile. */
-  private layoutTopBarHeader(): void {
-    if (this.layoutMode !== 'topbar') return;
-
-    const pad = UI.TOP_BAR_PAD;
-    const w = this.sidebarWidth;
-    const headerCY = this.titleSectionY + this.titleSectionH / 2;
-    const headerH = this.titleSectionH;
-    const ctrlBtnW = UI.TOP_BAR_CTRL_BTN_W;
-    const ctrlGap = UI.TOP_BAR_CTRL_GAP;
-    const titleIconSize = UI.TOP_BAR_DIFFICULTY_ICON_SIZE;
-
-    this.profBtnSize = headerH;
-    this.profBtnCX = w - pad - this.profBtnSize / 2;
-    this.profBtnCY = headerCY;
-
-    const menuCX = this.profBtnCX - this.profBtnSize / 2 - ctrlGap - ctrlBtnW / 2;
-    const journeyCX = menuCX - ctrlBtnW - ctrlGap;
-    const metaRight = journeyCX - ctrlBtnW / 2 - ctrlGap - 8;
-
-    this.optionsBtn.setPosition(menuCX, headerCY);
-    this.journeyInfoBtn.setPosition(journeyCX, headerCY);
-    this.moneyText.setPosition(metaRight, headerCY - 8);
-    this.legText.setPosition(metaRight, headerCY + 10);
-
-    const titleIconX = pad + titleIconSize / 2;
-    if (this.difficultyIcon) {
-      this.difficultyIcon.setPosition(titleIconX, headerCY);
-    }
-    this.titleIconHit?.setPosition(titleIconX, headerCY);
-
-    const titleX = pad + titleIconSize + 8;
-    this.titleText.setPosition(titleX, headerCY);
-
-    if (this.profImg) {
-      this.profImg.setPosition(this.profBtnCX, this.profBtnCY);
-      const imgScale = this.profBtnSize / Math.max(this.profImg.width, this.profImg.height);
-      this.profImg.setScale(imgScale);
-    }
-    if (this.profHitZone) {
-      this.profHitZone.setPosition(this.profBtnCX, this.profBtnCY);
-      this.profHitZone.setSize(this.profBtnSize, this.profBtnSize);
-    }
-    if (this.modifiersIndicator) {
-      this.modifiersIndicator.setPosition(
-        this.profBtnCX + this.profBtnSize / 2 - 4,
-        this.profBtnCY - this.profBtnSize / 2 + 4,
-      );
-    }
-  }
-
-  /** Pins difficulty icon left; centers title text in the sidebar title panel. */
-  private layoutSidebarTitleHeader(): void {
-    if (this.layoutMode === 'topbar') return;
-
-    const pad = UI.SIDEBAR_PADDING;
-    const innerW = this.sidebarWidth - pad * 2;
-    const titleIconY = this.titleSectionY + this.titleSectionH / 2;
-    const titleIconX = pad + 18;
-
-    if (this.difficultyIcon) {
-      this.difficultyIcon.setPosition(titleIconX, titleIconY);
-      this.titleIconHit?.setPosition(titleIconX, titleIconY);
-    }
-
-    this.titleText.setOrigin(0.5, 0.5).setPosition(pad + innerW / 2, titleIconY);
-  }
-
-  private drawBackground(w: number, h: number): void {
-    this.bg.clear();
-    if (this.scene.textures.exists(TEXTURES.PANEL_DARK)) {
-      const tile = this.scene.add.tileSprite(0, 0, w, h, TEXTURES.PANEL_DARK).setOrigin(0, 0);
-      this.add(tile);
-    } else {
-      this.bg.fillStyle(UI.SIDEBAR_BG, 0.95);
-      this.bg.fillRect(0, 0, w, h);
-    }
-    this.bg.lineStyle(2, COLORS.SIDEBAR_SECTION_BORDER, COLORS.SIDEBAR_SECTION_BORDER_ALPHA);
-    if (this.layoutMode === 'topbar') {
-      this.bg.lineBetween(0, h, w, h);
-    } else {
-      this.bg.lineBetween(w, 0, w, h);
-    }
-    this.add(this.bg);
-  }
-
-  private buildSidebarContent(scene: Scene, w: number, _h: number): void {
-    const pad = UI.SIDEBAR_PADDING;
-    const cx = w / 2;
-    const innerW = w - pad * 2;
-    let y: number = pad;
-
-    // ─── Title / header (scene name + difficulty stake) ───
-    const titleH = this.titleSectionH;
-    this.titleSectionY = y;
-    const titleBarBottom = y + titleH;
-
-    this.texturePanel(this, pad, y, innerW, titleH, TEXTURES.PANEL_DARK, {
-      border: COLORS.SIDEBAR_SECTION_BORDER,
-      borderAlpha: COLORS.SIDEBAR_SECTION_BORDER_ALPHA,
-      radius: 0,
-    });
-
-    this.difficultyIcon = addDifficultyImage(scene, this, selectRunSidebarModel().difficulty, 0, y + titleH / 2, 32);
-
-    this.titleText = scene.add.text(0, y + titleH / 2, 'SHOP', {
-      fontFamily: FONTS.TITLE,
-      fontSize: '24px',
-      color: TEXT_COLORS.PRIMARY,
-    });
-    this.add(this.titleText);
-    this.layoutSidebarTitleHeader();
-
-    if (this.difficultyIcon) {
-      const titleIconSize = 32;
-      this.titleIconHit = scene.add
-        .zone(0, y + titleH / 2, titleIconSize + 8, titleIconSize + 8)
-        .setInteractive({ useHandCursor: true });
-      this.add(this.titleIconHit);
-      this.titleIconHit.on('pointerover', () => {
-        const def = getDifficultyDef(selectRunSidebarModel().difficulty);
-        const iconX = this.difficultyIcon?.x ?? pad;
-        const iconY = this.difficultyIcon?.y ?? y + titleH / 2;
-        this.difficultyTooltip.show(
-          this.scene,
-          def,
-          iconX,
-          iconY + titleIconSize / 2 + 4,
-          {
-            minX: pad,
-            maxX: w - pad,
-            minY: titleBarBottom + UI.SIDEBAR_SECTION_GAP,
-          },
-          400,
-          this,
-        );
-      });
-      this.titleIconHit.on('pointerout', () => this.difficultyTooltip.hide());
-    }
-
-    y += titleH;
-
-    this.contentStartY = y;
-
-    // ─── Status panels: run traits + trail debuffs (pinned below title) ───
-    this.statusPanelsContainer = scene.add.container(0, y);
-    this.add(this.statusPanelsContainer);
-    this.statusPanelsContainer.setDepth(5);
-
-    // ─── Boss Display (hidden until boss round; sits above shifting content) ───
-    const bossImgSize = 72;
-    const bossH = 100;
-    this.bossPanelHeight = bossH + UI.SIDEBAR_SECTION_GAP;
-
-    this.bossContainer = scene.add.container(0, this.contentStartY);
-    this.bossContainer.setVisible(false);
-    this.add(this.bossContainer);
-
-    this.texturePanel(this.bossContainer, pad, 0, innerW, bossH, TEXTURES.PANEL_RED, {
-      border: 0x8a3333,
-      borderAlpha: 0.9,
-    });
-
-    const bossImgPlaceholder = scene.add.rectangle(
-      pad + 8 + bossImgSize / 2,
-      bossH / 2,
-      bossImgSize,
-      bossImgSize,
-      0x2a1515,
-    );
-    this.bossContainer.add(bossImgPlaceholder);
-    this.bossContainer.setData('bossImgPlaceholder', bossImgPlaceholder);
-
-    this.bossDescText = scene.add.text(pad + 16 + bossImgSize, 10, '', {
-      fontFamily: FONTS.TITLE,
-      fontSize: '14px',
-      color: TEXT_COLORS.SECONDARY,
-      wordWrap: { width: w - pad * 2 - bossImgSize - 24 },
-      lineSpacing: 2,
-    });
-    this.bossContainer.add(this.bossDescText);
-
-    // Everything below boss panel shifts down when boss is visible
-    this.mainContentContainer = scene.add.container(0, this.contentStartY);
-    this.add(this.mainContentContainer);
-
-    y = 0;
-
-    // ─── Profession Display ───
-    const prof = getRunProfession();
-    const profImgSize = 120;
-    const profH = 130;
-    this.professionContainer = scene.add.container(0, 0);
-    this.mainContentContainer.add(this.professionContainer);
-
-    if (prof) {
-      // this.texturePanel(this.professionContainer, pad, y, innerW, profH, TEXTURES.PANEL_DARK, {
-      //   border: COLORS.SIDEBAR_SECTION_BORDER,
-      //   borderAlpha: COLORS.SIDEBAR_SECTION_BORDER_ALPHA,
-      //   radius: 0,
-      // });
-
-      const atlasFrame = `${prof.id}.png`;
-      const profTexture = scene.textures.get('professions');
-      const canUseAtlas = scene.textures.exists('professions') && profTexture.has(atlasFrame);
-      if (canUseAtlas) {
-        const profImg = scene.add.image(profImgSize / 2, y + profH / 2, 'professions', atlasFrame);
-        const imgScale = profImgSize / Math.max(profImg.width, profImg.height);
-        profImg.setScale(imgScale);
-        this.professionContainer.add(profImg);
-      }
-
-      // Right side content area
-      const rightX = profImgSize;
-      const rightW = w - rightX;
-
-      // Title
-      const profNameText = scene.add.text(rightX, y + 8, prof.title, {
-        fontFamily: FONTS.TITLE,
-        fontSize: '17px',
-        color: TEXT_COLORS.PRIMARY,
-      });
-      this.professionContainer.add(profNameText);
-
-      // Full name
-      const profCharName = scene.add.text(rightX, y + 30, prof.name, {
-        fontFamily: FONTS.TITLE,
-        fontSize: '11px',
-        color: TEXT_COLORS.MUTED,
-        wordWrap: { width: rightW },
-      });
-      this.professionContainer.add(profCharName);
-
-      // Money (green textured box, left-aligned)
-      const moneyBoxH = 30;
-      const moneyBoxY = y + 52;
-      this.texturePanel(this.professionContainer, rightX, moneyBoxY, rightW - pad, moneyBoxH, TEXTURES.PANEL_GREEN, {});
-
-      this.moneyText = scene.add
-        .text(rightX + 8, moneyBoxY + moneyBoxH / 2, '$10', {
-          fontFamily: FONTS.HEADING,
-          fontSize: '17px',
-          color: TEXT_COLORS.PRIMARY,
-        })
-        .setOrigin(0, 0.5);
-      this.professionContainer.add(this.moneyText);
-
-      // Leg info (hugging bottom with inner padding)
-      const bottomLabelY = y + profH - 42;
-      const bottomValueY = y + profH - 26;
-
-      const legLabel = scene.add.text(rightX, bottomLabelY, 'LEG / ROUND', {
-        fontFamily: FONTS.TITLE,
-        fontSize: '10px',
-        color: TEXT_COLORS.MUTED,
-      });
-      this.professionContainer.add(legLabel);
-
-      this.legText = scene.add.text(rightX, bottomValueY, '1 / 8', {
-        fontFamily: FONTS.TITLE,
-        fontSize: '14px',
-        color: TEXT_COLORS.PRIMARY,
-      });
-      this.professionContainer.add(this.legText);
-
-      // Hover hitzone for tooltip
-      const hitZone = scene.add.graphics();
-      hitZone.fillStyle(0x000000, 0);
-      hitZone.fillRect(pad, y, w - pad * 2, profH);
-      this.professionContainer.add(hitZone);
-      hitZone.setInteractive(new Phaser.Geom.Rectangle(pad, y, w - pad * 2, profH), Phaser.Geom.Rectangle.Contains);
-
-      hitZone.on('pointerover', () => {
-        this.showProfTooltip(scene, w, this.getMainContentBaseY() + profH + 4, prof);
-      });
-      hitZone.on('pointerout', () => {
-        this.hideProfTooltip();
-      });
-
-      y += profH;
-    } else {
-      // No profession — show money and leg as standalone sections (fallback)
-      const moneyH = 40;
-      this.texturePanel(this.mainContentContainer, pad, y, innerW, moneyH, TEXTURES.PANEL_GREEN, {
-        border: 0x4a8a4a,
-        borderAlpha: 0.8,
-      });
-
-      this.moneyText = scene.add
-        .text(cx, y + moneyH / 2, '$10', {
-          fontFamily: FONTS.NUMBER,
-          fontSize: '24px',
-          color: TEXT_COLORS.PRIMARY,
-        })
-        .setOrigin(0.5);
-      this.mainContentContainer.add(this.moneyText);
-      y += moneyH + UI.SIDEBAR_SECTION_GAP;
-
-      const legH = 52;
-      this.texturePanel(this.mainContentContainer, pad, y, innerW, legH, TEXTURES.PANEL_GRAY, {
-        border: COLORS.SIDEBAR_SECTION_BORDER,
-        borderAlpha: COLORS.SIDEBAR_SECTION_BORDER_ALPHA,
-      });
-
-      this.legText = scene.add.text(pad + 8, y + 26, '1 / 8', {
-        fontFamily: FONTS.TITLE,
-        fontSize: '16px',
-        color: TEXT_COLORS.PRIMARY,
-      });
-      this.mainContentContainer.add(this.legText);
-      y += legH + UI.SIDEBAR_SECTION_GAP;
-    }
-
-    // ─── Round Score / Target Progress ───
-    const scoreSectionH = UI.SCORE_PROGRESS_SECTION_H;
-    this.texturePanel(this.mainContentContainer, pad, y, innerW, scoreSectionH, TEXTURES.PANEL_GRAY, {
-      ...this.scoreProgressPanelOpts(),
-    });
-
-    this.scoreProgress = new RoundScoreProgress(scene, pad, y, innerW, 'sidebar');
-    this.mainContentContainer.add(this.scoreProgress);
-    y += scoreSectionH + UI.SIDEBAR_SECTION_GAP;
-
-    // ─── Hand Name / Level Display (above miles/mult) ───
-    const handDisplayH = 30;
-    this.handDisplayLocalY = y;
-    this.handNameText = scene.add
-      .text(cx, y + handDisplayH / 2, '', {
-        fontFamily: FONTS.TITLE,
-        fontSize: '16px',
-        color: TEXT_COLORS.GOLD,
-        align: 'center',
-      })
-      .setOrigin(0.5)
-      .setVisible(false);
-    this.mainContentContainer.add(this.handNameText);
-
-    y += handDisplayH;
-
-    // ─── Miles × Mult Display (Balatro chips×mult style — floating boxes) ───
-    const boxH = 52;
-    const boxW = (innerW - 30) / 2;
-    const milesX = pad;
-    const multX = w - pad - boxW;
-
-    this.texturePanel(this.mainContentContainer, milesX, y, boxW, boxH, TEXTURES.PANEL_BLUE, {});
-    this.milesBaseText = scene.add
-      .text(milesX + boxW / 2, y + boxH / 2, '0', {
-        fontFamily: FONTS.NUMBER,
-        fontSize: '26px',
-        color: TEXT_COLORS.PRIMARY,
-      })
-      .setOrigin(0.5);
-    this.mainContentContainer.add(this.milesBaseText);
-
-    const xText = scene.add
-      .text(cx, y + boxH / 2, '×', {
-        fontFamily: FONTS.TITLE,
-        fontSize: '18px',
-        color: TEXT_COLORS.MUTED,
-      })
-      .setOrigin(0.5);
-    this.mainContentContainer.add(xText);
-
-    this.texturePanel(this.mainContentContainer, multX, y, boxW, boxH, TEXTURES.PANEL_RED, {});
-    this.multText = scene.add
-      .text(multX + boxW / 2, y + boxH / 2, '0', {
-        fontFamily: FONTS.NUMBER,
-        fontSize: '26px',
-        color: TEXT_COLORS.PRIMARY,
-      })
-      .setOrigin(0.5);
-    this.mainContentContainer.add(this.multText);
-    y += boxH + UI.SIDEBAR_SECTION_GAP;
-
-    // ─── Days / Rerolls Row ───
-    const rowH = 72;
-    const halfW = (innerW - UI.SIDEBAR_SECTION_GAP) / 2;
-
-    // Travel Days
-    this.texturePanel(this.mainContentContainer, pad, y, halfW, rowH, TEXTURES.PANEL_GRAY, {
-      border: COLORS.SIDEBAR_SECTION_BORDER,
-      borderAlpha: COLORS.SIDEBAR_SECTION_BORDER_ALPHA,
-      alpha: 0.25,
-      radius: 0,
-    });
-
-    const daysLabel = scene.add
-      .text(pad + halfW / 2, y + 14, 'TRAVEL DAYS', {
-        fontFamily: FONTS.TITLE,
-        fontSize: '12px',
-        color: TEXT_COLORS.MUTED,
-      })
-      .setOrigin(0.5);
-    this.mainContentContainer.add(daysLabel);
-
-    this.daysText = scene.add
-      .text(pad + halfW / 2, y + 42, '?', {
-        fontFamily: FONTS.NUMBER,
-        fontSize: '28px',
-        color: '#2c5a89',
-      })
-      .setOrigin(0.5);
-    this.mainContentContainer.add(this.daysText);
-
-    // Rerolls
-    const rerollX = pad + halfW + UI.SIDEBAR_SECTION_GAP;
-    this.texturePanel(this.mainContentContainer, rerollX, y, halfW, rowH, TEXTURES.PANEL_GRAY, {
-      border: COLORS.SIDEBAR_SECTION_BORDER,
-      radius: 0,
-      alpha: 0.25,
-      borderAlpha: COLORS.SIDEBAR_SECTION_BORDER_ALPHA,
-    });
-
-    const rerollLabel = scene.add
-      .text(rerollX + halfW / 2, y + 14, 'REROLLS', {
-        fontFamily: FONTS.TITLE,
-        fontSize: '12px',
-        color: TEXT_COLORS.MUTED,
-      })
-      .setOrigin(0.5);
-    this.mainContentContainer.add(rerollLabel);
-
-    this.rerollsText = scene.add
-      .text(rerollX + halfW / 2, y + 42, '?', {
-        fontFamily: FONTS.NUMBER,
-        fontSize: '28px',
-        color: '#b02f27',
-      })
-      .setOrigin(0.5);
-    this.mainContentContainer.add(this.rerollsText);
-    y += rowH + UI.SIDEBAR_SECTION_GAP;
-
-    // ─── Journey Info Button ───
-    this.journeyInfoBtn = new Button(scene, cx, y + 22, 'JOURNEY INFO', {
-      variant: 'dark',
-      width: innerW - 8,
-      height: 38,
-    });
-    this.journeyInfoBtn.onClick(() => {
-      if (this.onJourneyInfo) this.onJourneyInfo();
-    });
-    this.mainContentContainer.add(this.journeyInfoBtn);
-    y += 50;
-
-    // ─── Options Button ───
-    this.optionsBtn = new Button(scene, cx, y + 22, 'OPTIONS', { variant: 'dark', width: innerW - 8, height: 38 });
-    this.optionsBtn.onClick(() => {
-      if (this.onOptions) this.onOptions();
-    });
-    this.mainContentContainer.add(this.optionsBtn);
-    y += 50;
-
-    this.syncMainContentOffset(false);
-
-    bindGameObject(this, runStore, selectRunSidebarModel, (model) => this.applyRunModel(model));
-    bindGameObject(
-      this,
-      roundStore,
-      (round) =>
-        round ? `${round.day}:${round.rerollsRemaining}:${round.config.maxDays}:${round.config.targetMiles}` : '',
-      () => this.applyRunModel(selectRunSidebarModel()),
-    );
-    bindGameObject(this, roundStore, selectSidebarOverlayRevision, () => this.applySidebarOverlay());
-    this.syncRoundScoreFromStore();
-  }
-
-  private buildTopBarContent(scene: Scene, w: number, _h: number): void {
-    const pad = UI.TOP_BAR_PAD;
-    const applyIcon = (btn: Button, key: string, size = 22): void => {
-      if (scene.textures.exists(key)) btn.setIcon(key, size);
-    };
-
-    // ─── Header: difficulty | phase title | meta | journey | menu | profile ───
-    const headerY = 8;
-    const headerH = UI.TOP_BAR_HEADER_H;
-    this.titleSectionY = headerY;
-    this.titleSectionH = headerH;
-    const headerCY = headerY + headerH / 2;
-    const titleIconSize = UI.TOP_BAR_DIFFICULTY_ICON_SIZE;
-    const ctrlBtnW = UI.TOP_BAR_CTRL_BTN_W;
-    const ctrlBtnH = UI.TOP_BAR_CTRL_BTN_H;
-
-    this.difficultyIcon = addDifficultyImage(
-      scene,
-      this,
-      selectRunSidebarModel().difficulty,
-      0,
-      headerCY,
-      titleIconSize,
-    );
-
-    this.titleIconHit = scene.add
-      .zone(0, headerCY, titleIconSize + 8, titleIconSize + 8)
-      .setInteractive({ useHandCursor: true });
-    this.add(this.titleIconHit);
-    this.titleIconHit.on('pointerover', () => {
-      const def = getDifficultyDef(selectRunSidebarModel().difficulty);
-      const iconX = this.difficultyIcon?.x ?? pad;
-      this.difficultyTooltip.show(
-        this.scene,
-        def,
-        iconX,
-        headerCY + titleIconSize / 2 + 4,
-        { minX: pad, maxX: w - pad, minY: headerY + headerH + 4 },
-        400,
+    bindGameObject(this, runStore, selectRunSidebarModel, (next) => this.refresh(next));
+    if (metrics.surface === 'play') {
+      bindGameObject(
         this,
+        roundStore,
+        (r) => r && [r.day, r.rerollsRemaining, r.config.maxDays, r.config.targetMiles].join('/'),
+        () => this.refresh(selectRunSidebarModel()),
       );
-    });
-    this.titleIconHit.on('pointerout', () => this.difficultyTooltip.hide());
-
-    this.titleText = scene.add
-      .text(0, headerCY, 'GAME', {
-        fontFamily: FONTS.HEADING,
-        fontSize: '16px',
-        color: TEXT_COLORS.PRIMARY,
-      })
-      .setOrigin(0, 0.5);
-    this.add(this.titleText);
-
-    this.moneyText = scene.add
-      .text(0, headerCY - 8, '$10', {
-        fontFamily: FONTS.NUMBER,
-        fontSize: '15px',
-        color: TEXT_COLORS.MONEY,
-        align: 'right',
-      })
-      .setOrigin(1, 0.5);
-    this.add(this.moneyText);
-
-    this.legText = scene.add
-      .text(0, headerCY + 10, 'Leg 1 - 1/3', {
-        fontFamily: FONTS.TITLE,
-        fontSize: '12px',
-        color: TEXT_COLORS.PRIMARY,
-        align: 'right',
-      })
-      .setOrigin(1, 0.5);
-    this.add(this.legText);
-
-    this.journeyInfoBtn = new Button(scene, 0, headerCY, 'Info', {
-      variant: 'dark',
-      width: ctrlBtnW,
-      height: ctrlBtnH,
-    });
-    applyIcon(this.journeyInfoBtn, 'icon_book');
-    this.journeyInfoBtn.onClick(() => {
-      if (this.onJourneyInfo) this.onJourneyInfo();
-    });
-    this.add(this.journeyInfoBtn);
-
-    this.optionsBtn = new Button(scene, 0, headerCY, 'Opts', { variant: 'dark', width: ctrlBtnW, height: ctrlBtnH });
-    applyIcon(this.optionsBtn, 'icon_menu');
-    this.optionsBtn.onClick(() => {
-      if (this.onOptions) this.onOptions();
-    });
-    this.add(this.optionsBtn);
-
-    this.professionContainer = scene.add.container(0, 0);
-    this.add(this.professionContainer);
-
-    const prof = getRunProfession();
-    if (prof) {
-      const atlasFrame = `${prof.id}.png`;
-      const profTexture = scene.textures.get('professions');
-      const canUseAtlas = scene.textures.exists('professions') && profTexture.has(atlasFrame);
-      if (canUseAtlas) {
-        this.profImg = scene.add.image(0, headerCY, 'professions', atlasFrame);
-        this.professionContainer.add(this.profImg);
-      }
-
-      this.profHitZone = scene.add.zone(0, headerCY, headerH, headerH).setInteractive({ useHandCursor: true });
-      this.professionContainer.add(this.profHitZone);
-      this.profHitZone.on('pointerdown', () => {
-        if (this.onModifiersModal) this.onModifiersModal();
-      });
+      bindGameObject(this, roundStore, selectSidebarOverlayRevision, () =>
+        this.score?.sync(roundStore.getState()?.sidebarOverlay),
+      );
     }
-
-    this.modifiersIndicator = scene.add.container(0, 0);
-    this.modifiersIndicator.setVisible(false);
-    this.professionContainer.add(this.modifiersIndicator);
-
-    this.layoutTopBarHeader();
-
-    this.daysText = scene.add.text(0, 0, '').setVisible(false);
-    this.add(this.daysText);
-    this.rerollsText = scene.add.text(0, 0, '').setVisible(false);
-    this.add(this.rerollsText);
-
-    this.contentStartY = headerY + headerH + 6;
-
-    this.statusPanelsContainer = scene.add.container(0, 0);
-    this.statusPanelsContainer.setVisible(false);
-    this.add(this.statusPanelsContainer);
-
-    this.bossContainer = scene.add.container(0, 0);
-    this.bossContainer.setVisible(false);
-    this.add(this.bossContainer);
-    this.bossDescText = null;
-
-    this.mainContentContainer = scene.add.container(0, this.contentStartY);
-    this.add(this.mainContentContainer);
-
-    const innerW = w - pad * 2;
-    const localY = 0;
-    const scoreRowH = UI.TOP_BAR_SCORE_ROW_H;
-
-    this.texturePanel(this.mainContentContainer, pad, localY, innerW, scoreRowH, TEXTURES.PANEL_DARK, {
-      border: COLORS.SIDEBAR_SECTION_BORDER,
-      borderAlpha: COLORS.SIDEBAR_SECTION_BORDER_ALPHA,
-    });
-
-    const scoreSectionH = UI.SCORE_PROGRESS_SECTION_H;
-    const scoreBoxX = pad + 8;
-    const halfSplit = Math.floor(innerW / 2);
-    const scoreBoxW = halfSplit - 16;
-    const scoreBoxY = localY + Math.floor((scoreRowH - scoreSectionH) / 2);
-
-    this.texturePanel(this.mainContentContainer, scoreBoxX, scoreBoxY, scoreBoxW, scoreSectionH, TEXTURES.PANEL_GRAY, {
-      ...this.scoreProgressPanelOpts(),
-    });
-
-    this.scoreProgress = new RoundScoreProgress(scene, scoreBoxX, scoreBoxY, scoreBoxW, 'topbar', {
-      labelMaxWidth: scoreBoxW - 8,
-    });
-    this.mainContentContainer.add(this.scoreProgress);
-
-    const pillH = UI.TOP_BAR_PILL_H;
-    const pillGap = 18;
-    const rightHalfStart = pad + halfSplit;
-    const rightHalfW = innerW - halfSplit;
-    let pillW: number = UI.TOP_BAR_PILL_W;
-    let clusterW = pillW * 2 + pillGap;
-    if (clusterW > rightHalfW - 12) {
-      pillW = Math.max(72, Math.floor((rightHalfW - 12 - pillGap) / 2));
-      clusterW = pillW * 2 + pillGap;
-    }
-    const milesX = rightHalfStart + Math.floor((rightHalfW - clusterW) / 2);
-    const multX = milesX + pillW + pillGap;
-    const clusterCX = milesX + clusterW / 2;
-    const pillY = localY + Math.floor((scoreRowH - pillH) / 2);
-    this.handDisplayLocalY = pillY - 4;
-    this.handNameText = scene.add
-      .text(clusterCX, pillY - 4, '', {
-        fontFamily: FONTS.TITLE,
-        fontSize: '13px',
-        color: TEXT_COLORS.GOLD,
-        align: 'center',
-      })
-      .setOrigin(0.5, 1)
-      .setVisible(false);
-    this.mainContentContainer.add(this.handNameText);
-
-    this.texturePanel(this.mainContentContainer, milesX, pillY, pillW, pillH, TEXTURES.PANEL_BLUE, {
-      radius: 0,
-    });
-    this.milesBaseText = scene.add
-      .text(milesX + pillW / 2, pillY + pillH / 2, '0', {
-        fontFamily: FONTS.NUMBER,
-        fontSize: '16px',
-        color: TEXT_COLORS.PRIMARY,
-      })
-      .setOrigin(0.5);
-    this.mainContentContainer.add(this.milesBaseText);
-
-    const xText = scene.add
-      .text(milesX + pillW + pillGap / 2, pillY + pillH / 2, '×', {
-        fontFamily: FONTS.TITLE,
-        fontSize: '15px',
-        color: TEXT_COLORS.MUTED,
-      })
-      .setOrigin(0.5);
-    this.mainContentContainer.add(xText);
-
-    this.texturePanel(this.mainContentContainer, multX, pillY, pillW, pillH, TEXTURES.PANEL_RED, {
-      radius: 0,
-    });
-    this.multText = scene.add
-      .text(multX + pillW / 2, pillY + pillH / 2, '0', {
-        fontFamily: FONTS.NUMBER,
-        fontSize: '16px',
-        color: TEXT_COLORS.PRIMARY,
-      })
-      .setOrigin(0.5);
-    this.mainContentContainer.add(this.multText);
-
-    this.syncMainContentOffset(false);
-
-    bindGameObject(this, runStore, selectRunSidebarModel, (model) => this.applyRunModel(model));
-    bindGameObject(
-      this,
-      roundStore,
-      (round) =>
-        round ? `${round.day}:${round.rerollsRemaining}:${round.config.maxDays}:${round.config.targetMiles}` : '',
-      () => this.applyRunModel(selectRunSidebarModel()),
-    );
-    bindGameObject(this, roundStore, selectSidebarOverlayRevision, () => this.applySidebarOverlay());
     this.syncRoundScoreFromStore();
   }
 
-  /** Sync round score label from store (not live during score animation — use setRoundScoreAnimated). */
-  syncRoundScoreFromStore(): void {
-    const miles = selectRoundTotalMiles();
-    if (miles !== null) {
-      const model = selectRunSidebarModel();
-      this.scoreProgress.setInstant(miles, model.targetMiles);
-    }
-  }
-
-  private formatTopBarHandName(handName: string, handLevel?: number): string {
-    if (handLevel !== undefined && handLevel > 0) {
-      return `${handName} - lv${handLevel}`;
-    }
-    return handName;
-  }
-
-  private applySidebarOverlay(): void {
-    const round = roundStore.getState();
-    const overlay = round?.sidebarOverlay;
-    if (!overlay) return;
-    if (overlay.title !== undefined) {
-      this.titleText.setText(overlay.title);
-      if (this.layoutMode === 'topbar') {
-        this.layoutTopBarHeader();
-      } else {
-        this.layoutSidebarTitleHeader();
-      }
-    }
-    if (overlay.handName !== undefined) {
-      if (overlay.handName) {
-        const handLabel =
-          this.layoutMode === 'topbar'
-            ? this.formatTopBarHandName(overlay.handName, overlay.handLevel)
-            : `${overlay.handName}  lvl.${overlay.handLevel}`;
-        this.handNameText.setText(handLabel);
-        this.handNameText.setVisible(true);
-      } else {
-        this.handNameText.setVisible(false);
-      }
-    }
-    if (overlay.milesBaseSave !== undefined) {
-      this.milesBaseText.setText(formatScoreComponent(milesFromSave(overlay.milesBaseSave)));
-    }
-    if (overlay.multSave !== undefined) {
-      this.multText.setText(formatMult(milesFromSave(overlay.multSave)));
-    }
-  }
-
-  private applyRunModel(model: ReturnType<typeof selectRunSidebarModel>): void {
-    this.moneyText.setText(`$${model.balance}`);
-    if (this.layoutMode !== 'topbar') {
-      this.daysText.setText(`${model.daysRemaining}`);
-      this.rerollsText.setText(`${model.rerolls}`);
-    }
-    this.legText.setText(`Leg ${model.leg} - ${model.round}/${GAMEPLAY.ROUNDS_PER_LEG}`);
-    this.scoreProgress.setTarget(model.targetMiles);
-    this.updateBossPanel(model.boss);
-    this.updateStatusPanels(model.statusTraits ?? []);
-
-    if (this.subscribedDifficulty !== model.difficulty && this.difficultyIcon) {
-      this.subscribedDifficulty = model.difficulty;
-      const titleIconY = this.titleSectionY + this.titleSectionH / 2;
-      this.difficultyIcon.destroy();
-      if (this.layoutMode === 'topbar') {
-        this.difficultyIcon = addDifficultyImage(
-          this.scene,
-          this,
-          model.difficulty,
-          0,
-          titleIconY,
-          UI.TOP_BAR_DIFFICULTY_ICON_SIZE,
-        );
-        this.layoutTopBarHeader();
-      } else {
-        const titleIconX = UI.SIDEBAR_PADDING + 18;
-        this.difficultyIcon = addDifficultyImage(this.scene, this, model.difficulty, titleIconX, titleIconY, 32);
-        this.layoutSidebarTitleHeader();
-      }
-    }
-  }
-
-  /** Sidebar-space Y where main content block starts (includes boss offset). */
-  private getMainContentBaseY(): number {
-    return this.mainContentContainer.y;
-  }
-
-  private syncMainContentOffset(bossVisible: boolean): void {
-    if (this.layoutMode === 'topbar') {
-      this.mainContentContainer.setY(this.contentStartY);
-      this.handDisplayY = this.getMainContentBaseY() + this.handDisplayLocalY;
+  private drawEdge(): void {
+    const g = this.panel;
+    const { width: w, height: h } = this;
+    if (this.mobile) {
+      g.fillStyle(TRAIL.SHADE).fillRect(0, h - 6, w, 8);
+      g.fillStyle(TRAIL.OAK).fillRect(0, h - 5, w, 3);
+      g.fillStyle(TRAIL.BRASS).fillRect(0, h - 5, w, 1);
       return;
     }
-    const statusOffset = this.statusPanelsTotalHeight;
-    const bossOffset = bossVisible ? this.bossPanelHeight : 0;
-    const baseY = this.contentStartY + statusOffset;
-    this.statusPanelsContainer.setY(this.contentStartY);
-    this.bossContainer.setY(baseY);
-    this.mainContentContainer.setY(baseY + bossOffset);
-    this.handDisplayY = this.getMainContentBaseY() + this.handDisplayLocalY;
+    g.fillStyle(TRAIL.INK, 0.24).fillRect(0, 0, w, h);
+    g.fillStyle(TRAIL.SHADE).fillRect(w - 9, 0, 10, h);
+    g.fillStyle(TRAIL.TIMBER).fillRect(w - 8, 0, 6, h);
+    g.fillStyle(TRAIL.BRASS).fillRect(w - 8, 0, 2, h);
+    g.fillStyle(TRAIL.OAK).fillRect(w - 4, 0, 1, h);
+    g.fillStyle(TRAIL.INK, 0.4).fillRect(w, 0, 5, h);
+    for (const y of [R.OUTER_PAD, h - R.OUTER_PAD]) rivet(g, w - 5, y);
   }
 
-  // ─── Public API ───
-
-  updateData(data: Partial<SidebarData>): void {
-    if (data.title !== undefined) {
-      this.titleText.setText(data.title);
-      if (this.layoutMode === 'topbar') {
-        this.layoutTopBarHeader();
-      } else {
-        this.layoutSidebarTitleHeader();
-      }
-    }
-    if (data.roundScore !== undefined || data.targetMiles !== undefined) {
-      const roundScore = data.roundScore ?? selectRoundTotalMiles() ?? 0;
-      const target = data.targetMiles ?? selectRunSidebarModel().targetMiles;
-      this.scoreProgress.setInstant(roundScore, target);
-    }
-    if (data.milesBase !== undefined) this.milesBaseText.setText(formatScoreComponent(data.milesBase));
-    if (data.mult !== undefined) this.multText.setText(formatMult(data.mult));
-    if (data.handName !== undefined) {
-      if (data.handName) {
-        const handLabel =
-          this.layoutMode === 'topbar' ? this.formatTopBarHandName(data.handName, data.handLevel) : data.handName;
-        this.handNameText.setText(handLabel);
-        this.handNameText.setVisible(true);
-      } else {
-        this.handNameText.setVisible(false);
-      }
-    }
-    if (this.layoutMode !== 'topbar') {
-      if (data.daysRemaining !== undefined) {
-        this.daysText.setText(`${data.daysRemaining}`);
-      }
-      if (data.rerolls !== undefined) {
-        this.rerollsText.setText(`${data.rerolls}`);
-      }
-    }
-    if (data.leg !== undefined) {
-      let roundLabel: string;
-      if (data.round !== undefined && data.totalRounds !== undefined) {
-        roundLabel = `Leg ${data.leg} - ${data.round}/${data.totalRounds}`;
-      } else if (data.totalLegs !== undefined) {
-        roundLabel = `Leg ${data.leg} / ${data.totalLegs}`;
-      } else {
-        roundLabel = `Leg ${data.leg}`;
-      }
-      this.legText.setText(roundLabel);
-    }
-    if (data.targetMiles !== undefined && data.roundScore === undefined) {
-      const roundScore = selectRoundTotalMiles() ?? 0;
-      this.scoreProgress.setTarget(data.targetMiles);
-      this.scoreProgress.setInstant(roundScore, data.targetMiles);
-    }
-
-    if (data.boss !== undefined) {
-      this.updateBossPanel(data.boss);
-    }
-
-    // statusTraits, boss, money, leg, days, rerolls, targetMiles: driven by store subscriptions
-  }
-
-  private updateStatusPanels(traits: RunStatusTrait[]): void {
-    if (this.layoutMode === 'topbar') {
-      this.topBarTraits = traits;
-      this.refreshTopBarModifiersIndicator();
-      return;
-    }
-    this.statusPanelsContainer.removeAll(true);
-
-    const pad = UI.SIDEBAR_PADDING;
-    const w = this.sidebarWidth;
-    const gap = 4;
-    let y = 0;
-
-    const positiveTraits = traits.filter((t) => t.polarity === 'positive');
-    const negativeTraits = traits.filter((t) => t.polarity === 'negative');
-
-    for (const trait of positiveTraits) {
-      y += this.addStatusPanel(trait.label, trait.lines, 'positive', pad, w, y) + gap;
-    }
-
-    for (const trait of negativeTraits) {
-      y += this.addStatusPanel(trait.label, trait.lines, 'negative', pad, w, y) + gap;
-    }
-
-    if (y > 0) {
-      y -= gap;
-    }
-
-    this.statusPanelsTotalHeight = y;
-    this.statusPanelsContainer.setVisible(y > 0);
-    if (y > 0) {
-      this.bringToTop(this.statusPanelsContainer);
-    }
-    this.syncMainContentOffset(this.bossContainer.visible);
-  }
-
-  private addStatusPanel(
-    label: string,
-    lines: string[],
-    style: 'positive' | 'negative',
-    pad: number,
-    w: number,
-    y: number,
-  ): number {
-    const body = lines.join('\n');
-    const bodyText = this.scene.add.text(pad + 8, 20, body, {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '11px',
-      color: style === 'positive' ? TEXT_COLORS.SCORE_GREEN : '#e8a070',
-      lineSpacing: 2,
-      wordWrap: { width: w - pad * 2 - 16 },
+  private buildTopBar(model: RunModel, title: string): void {
+    const gap = R.MOBILE_GAP;
+    const pad = R.COMPACT_PAD;
+    const cy = this.betweenRounds ? (this.height - gap) / 2 : R.ICON;
+    const right = this.width - pad;
+    this.profile(pad + R.TOUCH / 2, cy, R.TOUCH);
+    this.controls(right - R.TOUCH * 2 - gap, cy, R.TOUCH * 2 + gap, true);
+    const stakeX = right - (R.TOUCH + gap) * 2 - R.TOUCH / 2;
+    this.difficulty(stakeX, cy, R.ICON);
+    const cashRight = stakeX - R.TOUCH / 2;
+    const titleLeft = pad + R.TOUCH + gap;
+    const available = cashRight - titleLeft;
+    this.cashW = Math.min(R.RAIL_DAYS_H, Math.round(available * 0.32));
+    const titleW = available - this.cashW - gap;
+    this.balance = trailText(this.scene, cashRight, cy, '', R.FONT_TITLE, {
+      color: TRAIL.GOLD,
+      font: FONTS.NUMBER,
+      align: 1,
     });
-    const panelH = Math.max(56, 20 + bodyText.height + 12);
+    this.add(this.balance);
+    this.add(
+      trailText(this.scene, titleLeft, cy - gap * 1.5, title, R.FONT_BODY, {
+        align: 0,
+        font: FONTS.WESTERN,
+        maxWidth: titleW,
+      }),
+    );
+    const leg = this.shop
+      ? 'Next  ·  ' + formatScore(selectTargetMiles(getRunState())) + ' mi'
+      : 'Leg ' + model.leg + '  ·  Round ' + model.round + '/' + GAMEPLAY.ROUNDS_PER_LEG;
+    const meta = trailText(this.scene, titleLeft, cy + gap * 2, leg, R.FONT_SMALL, {
+      align: 0,
+      color: TRAIL.MUTED,
+      maxWidth: titleW,
+    });
+    this.add(meta);
+    if (this.betweenRounds) {
+      if (this.shop) this.nextTarget = meta.setData('max', titleW);
+      return;
+    }
 
-    const panel = this.scene.add.container(0, y);
-    const bg = this.scene.add.graphics();
-    if (style === 'positive') {
-      bg.fillStyle(0x1a3020, 0.95);
-      bg.fillRoundedRect(pad, 0, w - pad * 2, panelH, 6);
-      bg.lineStyle(1, 0x4a8a55, 0.85);
-      bg.strokeRoundedRect(pad, 0, w - pad * 2, panelH, 6);
+    const y = R.ICON * 2;
+    const w = this.width - 2 * pad;
+    const h = this.height - y - pad;
+    const half = Math.floor(w / 2);
+    inset(this.panel, pad, y, half - gap, h);
+    this.progress = new RoundScoreProgress(this.scene, pad + gap, y + gap, half - gap * 3, h - gap, true);
+    this.score = new HandScore(this.scene, pad + half + gap, y, half - gap, h, true);
+    this.add([this.progress, this.score]);
+  }
+
+  private buildRail(model: RunModel, title: string): void {
+    const { width: w, height: h, short } = this;
+    const compact = h < R.RAIL_COMPACT_H;
+    const x = short ? R.COMPACT_PAD : R.HEADER_PAD;
+    const width = w - x * 2 - R.MOBILE_GAP;
+    const cx = x + width / 2;
+    const headH = short
+      ? R.TOUCH
+      : Math.round(Math.max(R.HEADER_ART_MIN_H, Math.min(R.HEADER_ART_MAX_H, h * R.HEADER_ART_RATIO)));
+    const footerH = short ? R.TOUCH + R.GAP : R.RAIL_FOOTER_H;
+    const profileH = short ? R.TOUCH : compact ? R.RAIL_PERSON_COMPACT_H : R.RAIL_PERSON_H;
+    const meterH = short ? R.RAIL_DAYS_COMPACT_H : compact ? R.RAIL_SCORE_COMPACT_H : R.RAIL_SCORE_H;
+    const handH = short ? R.RAIL_DAYS_COMPACT_H : compact ? R.RAIL_HAND_COMPACT_H : R.RAIL_HAND_H;
+    const daysH = short ? R.TOUCH : compact ? R.RAIL_DAYS_COMPACT_H : R.RAIL_DAYS_H;
+    const footerY = h - footerH;
+    const gap = Math.max(0, Math.min(R.GAP * 2, Math.floor((footerY - headH - meterH - handH - daysH - profileH) / 7)));
+    let y = short ? R.MOBILE_GAP : x;
+    this.routeSign(model, title, x, y, width, headH);
+    y += headH + gap;
+    if (this.betweenRounds) {
+      this.journeyLedger(x, y, width, meterH + handH + gap);
+      y += meterH + handH + gap;
     } else {
-      bg.fillStyle(0x3a2018, 0.95);
-      bg.fillRoundedRect(pad, 0, w - pad * 2, panelH, 6);
-      bg.lineStyle(1, 0x8a4433, 0.85);
-      bg.strokeRoundedRect(pad, 0, w - pad * 2, panelH, 6);
+      this.progress = new RoundScoreProgress(this.scene, x, y, width, meterH, short);
+      this.add(this.progress);
+      y += meterH + gap;
+      this.score = new HandScore(this.scene, x, y, width, handH, short);
+      this.add(this.score);
+      y += handH + gap;
+      this.resources(x, y, width, daysH);
+      y += daysH;
     }
-    panel.add(bg);
+    const profileY = footerY - profileH - gap;
+    this.person(x, profileY, width, profileH);
+    this.controls(x, footerY + (footerH - R.MOBILE_GAP) / 2, width, false);
 
-    const labelColor = style === 'positive' ? TEXT_COLORS.SCORE_GREEN : TEXT_COLORS.MUTED;
-    const labelText = this.scene.add.text(pad + 8, 6, label, {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '10px',
-      color: labelColor,
-    });
-    panel.add(labelText);
-    panel.add(bodyText);
-
-    this.statusPanelsContainer.add(panel);
-    return panelH;
+    const space = profileY - y;
+    this.effectBounds = { x, y: y + R.MOBILE_GAP, w: width, h: space - R.GAP };
+    if (space >= R.TOUCH && !model.boss && !model.statusTraits.length) {
+      const cy = Math.round(y + space / 2);
+      const size = Math.min(R.PLANK_H, space - R.COMPACT_PAD);
+      flourish(this.panel, cx, cy, width - R.GAP * 2, size);
+      this.add(trailIcon(this.scene, 'skull', cx, cy, size));
+    }
   }
 
-  private updateBossPanel(boss: BossDef | null | undefined): void {
-    if (this.layoutMode === 'topbar') {
-      this.topBarBoss = boss ?? null;
-      this.refreshTopBarModifiersIndicator();
+  private routeSign(model: RunModel, title: string, x: number, y: number, w: number, h: number): void {
+    const cx = x + w / 2;
+    const round = model.round;
+    const leg = 'LEG ' + model.leg + '   •   ROUND ' + round + '/' + GAMEPLAY.ROUNDS_PER_LEG;
+    if (this.short) {
+      this.difficulty(x + R.MINI_ICON, y + h / 2, R.ICON);
+      this.add(
+        trailText(this.scene, cx + R.MINI_ICON, y + h / 4, title, R.FONT_BODY, {
+          font: FONTS.WESTERN,
+          maxWidth: w - R.TOUCH,
+        }),
+      );
+      this.add(
+        trailText(this.scene, cx + R.MINI_ICON, y + (3 * h) / 4, leg, R.FONT_SMALL, {
+          color: TRAIL.GOLD,
+          maxWidth: w - R.TOUCH,
+        }),
+      );
       return;
     }
-    if (!boss) {
-      this.bossContainer.setVisible(false);
-      this.syncMainContentOffset(false);
-      return;
-    }
-    this.bossContainer.setVisible(true);
-    this.syncMainContentOffset(true);
-    if (this.bossDescText) {
-      this.bossDescText.setText(boss.description);
-    }
 
-    const pad = UI.SIDEBAR_PADDING;
-    const bossImgSize = 72;
-    const bossH = 100;
-    const atlasFrame = `${boss.id}.png`;
-    const bossTexture = this.scene.textures.get('bosses');
-    const canUseAtlas = this.scene.textures.exists('bosses') && bossTexture.has(atlasFrame);
+    const bg = this.panel;
+    bg.fillStyle(TRAIL.SHADE).fillRect(x - 3, y - 3, w + 6, h + 8);
+    bg.fillStyle(TRAIL.BRASS).fillRect(x - 1, y - 1, w + 2, h + 2);
+    const scene = this.scene;
+    const art = scene.add.image(cx, y + h / 2, 'trail_events', ROUTE_ART[round - 1]);
+    const scale = Math.max(w / art.width, h / art.height);
+    art.setScale(scale).setCrop((art.width - w / scale) / 2, (art.height - h / scale) / 2, w / scale, h / scale);
+    this.add(art);
+    this.add(trailShade(scene, 'caption', { x, y, w, h }));
+    const edge = scene.add.graphics();
+    edge.lineStyle(2, TRAIL.INK, 0.7).strokeRect(x + 1, y + 1, w - 2, h - 2);
+    this.add(edge);
+    this.difficulty(x + R.TOUCH / 2, y + R.TOUCH / 2, R.STAKE);
+    this.add(
+      trailText(scene, cx, y + h - R.TOUCH, title, R.HEADER_TITLE, {
+        font: FONTS.WESTERN,
+        stroke: 5,
+        maxWidth: w - R.GAP,
+      }),
+    );
+    this.add(
+      trailText(scene, cx, y + h - R.OUTER_PAD, leg, R.HEADER_LABEL, {
+        color: TRAIL.GOLD,
+        tracking: 1.4,
+        stroke: 3,
+        maxWidth: w - R.GAP,
+      }),
+    );
+  }
 
-    // Remove previous boss image if any
-    const prevImg = this.bossContainer.getData('bossImg') as GameObjects.Image | undefined;
-    if (prevImg) prevImg.destroy();
+  private journeyLedger(x: number, y: number, w: number, h: number): void {
+    const scene = this.scene;
+    const cx = x + w / 2;
+    const half = h / 2;
+    const compact = this.short;
+    const small = compact ? R.FONT_SMALL : R.FONT_LABEL;
+    const large = compact ? R.FONT_TITLE : R.FONT_LARGE;
+    const gap = compact ? R.MOBILE_GAP : R.GAP;
+    inset(this.panel, x, y, w, half - gap / 2);
+    const label = this.scene.scene.key === 'Payout' ? 'ROUND TARGET' : 'NEXT ROUND';
+    this.add(trailText(scene, cx, y + half * 0.2, label, small, { color: TRAIL.MUTED, tracking: 1.6 }));
+    this.nextTarget = trailText(scene, cx, y + half * 0.5, '', large, { font: FONTS.NUMBER });
+    this.nextTarget.setData('max', w - R.GAP);
+    this.add(this.nextTarget);
+    this.add(
+      trailText(scene, cx, y + half * 0.77, 'Base reward   $' + selectRoundReward(getRunState()), small, {
+        color: TRAIL.GOLD,
+      }),
+    );
+    y += half + gap / 2;
+    inset(this.panel, x, y, w, half - gap / 2, TRAIL.FELT, TRAIL.BRASS);
+    this.add(trailText(scene, cx, y + half * 0.23, 'CASH ON HAND', small, { color: TRAIL.TEXT, tracking: 1.6 }));
+    const iconSize = compact ? R.ICON : R.TOUCH;
+    this.add(trailIcon(scene, 'coins', x + w / 4, y + half * 0.6, iconSize));
+    this.cashW = Math.min(w * 0.55, w / 2 - R.GAP);
+    this.balance = trailText(scene, cx + iconSize / 2, y + half * 0.6, '', large, {
+      font: FONTS.NUMBER,
+      color: TRAIL.GOLD,
+    });
+    this.add(this.balance);
+  }
 
-    if (canUseAtlas) {
-      const profImg = this.scene.add.image(pad + 8 + bossImgSize / 2, bossH / 2, 'bosses', atlasFrame);
-      const imgScale = bossImgSize / Math.max(profImg.width, profImg.height);
-      profImg.setScale(imgScale);
-      this.bossContainer.add(profImg);
-      this.bossContainer.setData('bossImg', profImg);
-      const placeholder = this.bossContainer.getData('bossImgPlaceholder') as GameObjects.Rectangle;
-      placeholder?.setVisible(false);
+  private resources(x: number, y: number, w: number, h: number): void {
+    const half = (w - R.MOBILE_GAP) / 2;
+    const stat = (left: number, name: string, icon: 'sun' | 'reroll') => {
+      const cx = left + half / 2;
+      inset(this.panel, left, y, half, h, TRAIL.LEATHER);
+      const baseline = y + h * 0.63;
+      const iconSize = this.short ? R.MINI_ICON : R.ICON;
+      this.add(
+        trailText(this.scene, cx, y + h * 0.24, name, this.short ? R.FONT_SMALL : R.FONT_LABEL, {
+          color: TRAIL.MUTED,
+          tracking: 1,
+          maxWidth: half - R.GAP,
+        }),
+      );
+      this.add(trailIcon(this.scene, icon, cx - iconSize * 0.7, baseline, iconSize));
+      const value = trailText(this.scene, cx + iconSize * 0.6, baseline, '', this.short ? R.FONT_BODY : R.FONT_VALUE, {
+        font: FONTS.NUMBER,
+      });
+      this.add(value);
+      return value;
+    };
+    this.days = stat(x, 'DAYS LEFT', 'sun');
+    this.rerolls = stat(x + half + R.MOBILE_GAP, 'REROLLS', 'reroll');
+  }
+
+  private person(x: number, y: number, w: number, h: number): void {
+    const prof = getRunProfession();
+    const size = this.short ? R.TOUCH : h >= R.RAIL_PERSON_H ? R.PORTRAIT : R.PORTRAIT_COMPACT;
+    this.profile(x + size / 2, y + h / 2, size);
+    const left = x + size + R.MOBILE_GAP;
+    const room = w - size - R.MOBILE_GAP;
+    const font = this.short ? R.FONT_LABEL : R.FONT_TITLE;
+    this.add(
+      trailText(this.scene, left, y + h * (this.betweenRounds ? 0.37 : 0.22), prof?.title ?? 'Traveler', font, {
+        align: 0,
+        font: FONTS.WESTERN,
+        maxWidth: room,
+      }),
+    );
+    if (prof && (!this.short || this.betweenRounds)) {
+      this.add(
+        trailText(
+          this.scene,
+          left,
+          y + h * (this.betweenRounds ? 0.67 : 0.49),
+          prof.name,
+          this.short ? R.FONT_SMALL : R.FONT_LABEL,
+          {
+            align: 0,
+            color: TRAIL.MUTED,
+            maxWidth: room,
+          },
+        ),
+      );
     }
+    if (this.betweenRounds) return;
+    const icon = this.short ? R.MINI_ICON : R.ICON;
+    const baseline = y + h * 0.77;
+    this.add(trailIcon(this.scene, 'coins', left + icon / 2, baseline, icon));
+    this.balance = trailText(
+      this.scene,
+      left + icon + R.MOBILE_GAP,
+      baseline,
+      '',
+      this.short ? R.FONT_BODY : R.FONT_TITLE,
+      {
+        color: TRAIL.GOLD,
+        font: FONTS.NUMBER,
+        align: 0,
+      },
+    );
+    this.cashW = room - icon - R.MOBILE_GAP;
+    this.add(this.balance);
+  }
+
+  private profile(x: number, y: number, size: number): void {
+    const prof = getRunProfession();
+    if (prof) {
+      const portrait = this.scene.add.image(x, y, 'professions', prof.id + '.png');
+      portrait.setScale(size / Math.max(portrait.width, portrait.height));
+      this.add(portrait);
+    }
+    const professionZone = this.scene.add.zone(x, y, size, size).setInteractive({ useHandCursor: true });
+    professionZone.on('pointerdown', () => this.onModifiers?.());
+    this.add(professionZone);
+    this.badge = this.scene.add.graphics();
+    this.badge.fillStyle(TRAIL.SHADE).fillCircle(0, 0, 8).fillStyle(TRAIL.RED).fillCircle(0, 0, 6);
+    this.badge.setPosition(x + size / 2 - R.MOBILE_GAP, y - size / 2 + R.MOBILE_GAP);
+    this.add(this.badge);
+  }
+
+  private difficulty(x: number, y: number, size: number): void {
+    const scene = this.scene;
+    const level = selectRunSidebarModel().difficulty;
+    addDifficultyImage(scene, this, level, x, y, size);
+    const hit = scene.add.zone(x, y, R.TOUCH, R.TOUCH).setInteractive({ useHandCursor: true });
+    this.add(hit);
+    hit.on('pointerover', () => {
+      this.difficultyTooltip.show(scene, getDifficultyDef(level), x, y + size / 2, {
+        minX: R.COMPACT_PAD,
+        maxX: this.short ? scene.scale.width : this.width - R.COMPACT_PAD,
+        minY: y + size / 2,
+      });
+    });
+    hit.on('pointerout', (pointer: Input.Pointer) => {
+      if (!pointer.wasTouch) this.difficultyTooltip.hide();
+    });
+    this.once('destroy', () => this.difficultyTooltip.hide());
+  }
+
+  private controls(x: number, cy: number, w: number, iconsOnly: boolean): void {
+    const gap = R.MOBILE_GAP;
+    const optionW = R.TOUCH;
+    const journeyW = w - gap - optionW;
+    const info = new Button(
+      this.scene,
+      x + journeyW / 2,
+      cy,
+      iconsOnly ? '' : this.short ? 'Journal' : 'Journey Info',
+      {
+        variant: 'secondary',
+        width: journeyW,
+        height: R.TOUCH,
+        trail: true,
+      },
+    )
+      .setTrailIcon('book', R.MINI_ICON)
+      .onClick(() => this.onJourneyInfo?.());
+    const menu = new Button(this.scene, x + w - optionW / 2, cy, '', {
+      variant: 'dark',
+      width: optionW,
+      height: R.TOUCH,
+      trail: true,
+    })
+      .setTrailIcon('settings', R.ICON)
+      .onClick(() => this.onOptions?.());
+    this.add([info, menu]);
+  }
+
+  private refresh(model: RunModel): void {
+    const value = '$' + model.balance;
+    const changed = this.balance.text !== '' && this.balance.text !== value;
+    if (changed) this.scene.tweens.killTweensOf(this.balance);
+    if (this.balance.text !== value) fitText(this.balance.setText(value), this.cashW);
+    if (changed && !prefersReducedMotion()) {
+      this.scene.tweens.add({
+        targets: this.balance,
+        scale: this.balance.scale * ANIM.HUD_POP_SCALE,
+        duration: ANIM.HUD_POP_MS,
+        yoyo: true,
+        ease: 'Back.easeOut',
+      });
+    }
+    if (this.nextTarget) {
+      const goal = formatScore(selectTargetMiles(getRunState())) + ' mi';
+      fitText(this.nextTarget.setText(this.mobile ? 'Next  ·  ' + goal : goal), this.nextTarget.getData('max'));
+    }
+    this.updateData(model);
+    this.progress?.setTarget(model.targetMiles);
+    this.refreshEffects(model);
+  }
+
+  private refreshEffects(model: RunModel): void {
+    const { boss, statusTraits: traits } = model;
+    const key = JSON.stringify([boss?.id, traits]);
+    if (key === this.effectKey) return;
+    this.effectKey = key;
+    this.effects.removeAll(true);
+    this.badge?.setVisible(!!boss || traits.length > 0);
+    if (!this.effectBounds || (!boss && traits.length === 0)) return;
+    const { x, y, w, h } = this.effectBounds;
+    if (h < R.TOUCH) return;
+    const itemH = Math.min(h, R.RAIL_BOSS_H);
+    const top = Math.round(y + (h - itemH) / 2);
+    const g = this.scene.add.graphics();
+    const negative = boss || traits.some((t) => t.polarity === 'negative');
+    inset(g, x, top, w, itemH, negative ? TRAIL.LEATHER : TRAIL.FELT);
+    this.effects.add(g);
+    let left = x + R.GAP;
+    if (boss) {
+      const size = Math.min(itemH - R.GAP, R.RAIL_DAYS_COMPACT_H);
+      const portrait = this.scene.add.image(left + size / 2, top + itemH / 2, 'bosses', boss.id + '.png');
+      portrait.setScale(size / Math.max(portrait.width, portrait.height));
+      this.effects.add(portrait);
+      left += size + R.MOBILE_GAP;
+    }
+    const room = x + w - left - R.GAP;
+    const count = traits.length + (boss ? 1 : 0);
+    const title = (boss?.name ?? traits[0].label) + (count > 1 ? '  +' + (count - 1) : '');
+    this.effects.add(
+      trailText(this.scene, left, top + R.FONT_LABEL, title, R.FONT_LABEL, {
+        color: negative ? TRAIL.DANGER : TRAIL.GREEN,
+        align: 0,
+        maxWidth: room,
+      }),
+    );
+    const text = boss?.description ?? traits[0].lines.join(' ');
+    const body = trailText(this.scene, left, top + R.ICON, text, R.FONT_LABEL, { align: 0 }).setOrigin(0);
+    body.setWordWrapWidth(room).setAlign('left');
+    if (body.height > itemH - R.ICON) body.setText('View effects ›').setFontSize(R.FONT_SMALL);
+    this.effects.add(body);
+    const zone = this.scene.add.zone(x + w / 2, top + itemH / 2, w, itemH).setInteractive({ useHandCursor: true });
+    zone.on('pointerdown', () => this.onModifiers?.());
+    this.effects.add(zone);
+  }
+
+  updateData(data: Pick<RunModel, 'daysRemaining' | 'rerolls'>): void {
+    this.days?.setText(String(data.daysRemaining));
+    this.rerolls?.setText(String(data.rerolls));
+  }
+
+  get hasRoomForEffects(): boolean {
+    return (this.effectBounds?.h ?? 0) >= UI.RUN.RAIL_DAYS_COMPACT_H;
   }
 
   setJourneyInfoCallback(cb: () => void): void {
     this.onJourneyInfo = cb;
   }
-
   setOptionsCallback(cb: () => void): void {
     this.onOptions = cb;
   }
-
   setModifiersCallback(cb: () => void): void {
-    this.onModifiersModal = cb;
+    this.onModifiers = cb;
   }
-
-  private refreshTopBarModifiersIndicator(): void {
-    if (!this.modifiersIndicator) return;
-
-    this.modifiersIndicator.removeAll(true);
-
-    const hasModifiers = this.topBarBoss !== null || this.topBarTraits.length > 0;
-    if (!hasModifiers) {
-      this.modifiersIndicator.setVisible(false);
-      return;
-    }
-
-    this.modifiersIndicator.setVisible(true);
-
-    const badgeR = 5;
-    const badge = this.scene.add.graphics();
-    badge.fillStyle(COLORS.ERROR_RED, 1);
-    badge.fillCircle(0, 0, badgeR);
-    badge.lineStyle(1, 0xffffff, 0.9);
-    badge.strokeCircle(0, 0, badgeR);
-    this.modifiersIndicator.add(badge);
+  getLayoutMode(): LayoutMode {
+    return this.mobile ? 'topbar' : 'sidebar';
   }
-
-  getContentX(): number {
-    return this.sidebarWidth;
-  }
-
   getSidebarWidth(): number {
-    return this.sidebarWidth;
+    return this.width;
   }
 
-  // ─── Scoring Animation Helpers ───
-
-  /** Set miles value with a pop animation on the blue pill */
-  setMilesAnimated(value: DecimalSource): void {
-    this.milesBaseText.setText(formatScoreComponent(value));
-    this.scene.tweens.add({
-      targets: this.milesBaseText,
-      scaleX: 1.3,
-      scaleY: 1.3,
-      duration: 80,
-      yoyo: true,
-      ease: 'Back.easeOut',
-    });
+  syncRoundScoreFromStore(): void {
+    this.progress?.setInstant(selectRoundTotalMiles() ?? 0, selectRunSidebarModel().targetMiles);
   }
-
-  /** Set mult value with a pop animation on the red pill */
-  setMultAnimated(value: DecimalSource): void {
-    this.multText.setText(formatMult(value));
-    this.scene.tweens.add({
-      targets: this.multText,
-      scaleX: 1.3,
-      scaleY: 1.3,
-      duration: 80,
-      yoyo: true,
-      ease: 'Back.easeOut',
-    });
-  }
-
-  /** Set round score with progress bar animation */
   setRoundScoreAnimated(value: DecimalSource): void {
-    const model = selectRunSidebarModel();
-    this.scoreProgress.animateTo(value, model.targetMiles);
+    this.progress?.animateTo(value, selectRunSidebarModel().targetMiles);
   }
-
-  /** Clear hand display */
-  clearHandDisplay(): void {
-    this.handNameText.setVisible(false);
+  setMilesAnimated(value: DecimalSource): void {
+    this.score?.setMiles(value);
+    this.shakeMilesPill();
   }
-
-  /** Get world position of the miles (blue) pill center */
-  getMilesPillWorldPos(): { x: number; y: number } {
-    return { x: this.x + this.milesBaseText.x, y: this.y + this.milesBaseText.y };
+  setMultAnimated(value: DecimalSource): void {
+    this.score?.setMult(value);
+    this.shakeMultPill();
   }
-
-  /** Get world position of the mult (red) pill center */
-  getMultPillWorldPos(): { x: number; y: number } {
-    return { x: this.x + this.multText.x, y: this.y + this.multText.y };
-  }
-
-  /** Pop the miles pill bigger briefly */
   shakeMilesPill(): void {
-    this.scene.tweens.add({
-      targets: this.milesBaseText,
-      scaleX: 1.25,
-      scaleY: 1.25,
-      duration: 120,
-      yoyo: true,
-      ease: 'Sine.easeOut',
-    });
+    this.score?.pulse(this.score.miles);
   }
-
-  /** Pop the mult pill bigger briefly. Intense mode for xmult. */
   shakeMultPill(intense = false): void {
-    this.scene.tweens.add({
-      targets: this.multText,
-      scaleX: intense ? 1.4 : 1.25,
-      scaleY: intense ? 1.4 : 1.25,
-      duration: intense ? 150 : 120,
-      yoyo: true,
-      ease: 'Sine.easeOut',
-    });
+    this.score?.pulse(this.score.mult, intense);
   }
-
-  /** Get the Y coordinate of the hand display area (for upgrade animation positioning) */
+  clearHandDisplay(): void {
+    this.score?.setHand();
+  }
+  getMilesPillWorldPos() {
+    return worldCenter(this.score!.miles);
+  }
+  getMultPillWorldPos() {
+    return worldCenter(this.score!.mult);
+  }
   getHandUpgradeY(): number {
-    return this.handDisplayY;
-  }
-
-  // ─── Profession Tooltip ───
-
-  private showProfTooltip(scene: Scene, sidebarW: number, tooltipY: number, prof: ProfessionDef): void {
-    this.hideProfTooltip();
-    const pad = 10;
-    const tooltipW = sidebarW - UI.SIDEBAR_PADDING * 2;
-
-    // Title + name + description
-    const titleText = scene.add.text(pad + 4, pad, `${prof.title} ${prof.name}`, {
-      fontFamily: FONTS.HEADING,
-      fontSize: '13px',
-      color: TEXT_COLORS.GOLD,
-      wordWrap: { width: tooltipW - pad * 2 - 8 },
-    });
-
-    const descText = scene.add.text(pad + 4, pad + titleText.height + 6, prof.description, {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '12px',
-      color: TEXT_COLORS.SECONDARY,
-      wordWrap: { width: tooltipW - pad * 2 - 8 },
-      lineSpacing: 2,
-    });
-
-    const tooltipH = pad + titleText.height + 6 + descText.height + pad;
-
-    const bg = scene.add.graphics();
-    bg.fillStyle(COLORS.TOOLTIP_BG, 0.95);
-    bg.fillRoundedRect(0, 0, tooltipW, tooltipH, 6);
-    bg.lineStyle(1, COLORS.TOOLTIP_BORDER, 1);
-    bg.strokeRoundedRect(0, 0, tooltipW, tooltipH, 6);
-
-    this.profTooltip = scene.add.container(UI.SIDEBAR_PADDING, tooltipY);
-    this.profTooltip.add([bg, titleText, descText]);
-    this.profTooltip.setDepth(300);
-    this.add(this.profTooltip);
-  }
-
-  private hideProfTooltip(): void {
-    if (this.profTooltip) {
-      this.profTooltip.destroy();
-      this.profTooltip = null;
-    }
+    return this.score ? worldCenter(this.score.hand).y : this.height / 2;
   }
 }

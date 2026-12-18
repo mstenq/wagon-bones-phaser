@@ -1,96 +1,68 @@
 // ─── BoosterPackScene ───
 // Opened when player buys a booster pack. Cards are used immediately via
-// slide-out action tabs. Dice-targeting cards select from a visible dice lineup
+// a fixed action row. Dice-targeting cards select from a visible dice lineup
 // displayed above the pack cards. All effects applied inline — no consumable slots needed.
 
 import * as Phaser from 'phaser';
 import { Scene } from 'phaser';
+import { EventBus, Events } from '../../game/EventBus';
 import { gameFacade } from '../../game/facade';
 import { canAcquirePackCardItem, packCardNeedsEquipSlot, resolvePackCardUse } from '../../game/facade/pack';
 import type { PackDefinition, PackItem } from '../../game/facade/pack';
 import {
   canUseConsumable,
-  getConsumableAtlasKey,
   getPackLineupSelectedDieIds,
   isSecondHelpingsCloneTarget,
   resolvePackItemDefId,
   type ConsumableDef,
   type ConsumableInstance,
 } from '../../game/facade/consumable';
-import {
-  createFrontierConsumableDef,
-  createSupplyConsumableDef,
-  createTrailGuideConsumableDef,
-  getPackDefById,
-} from '../../game/facade/pack';
+import { getPackDefById } from '../../game/facade/pack';
 import { getRunState } from '../../game/store';
-import { selectEffectiveRollSize } from '../../game/store/selectors/runSelectors';
 import { getItemDisplayContext } from '../../game/displayContext';
 import { resolveEquipmentList, resolveLastUsedConsumableDef } from '../../game/store/resolve';
 import { getBonusPackPicks } from '../../game/effects/helpers';
 import {
   getDiceSelectionMaxPicks,
+  getDiceSelectionMinPicks,
   isDiceSelectionReady,
   type DiceSelectionConfig,
 } from '../../game/facade/diceSelection';
 import { Die } from '../../game/types';
-import { TEXT_COLORS, FONTS, UI, ANIM, DICE } from '../../game/Constants';
+import { TRAIL, FONTS, UI, ANIM, DICE } from '../../game/Constants';
 import { Button } from '../ui/Button';
 import { DiceSprite } from '../ui/DiceSprite';
 import { createHorizontalDragReorder, type HorizontalDragReorder } from '../ui/horizontalDragReorder';
 import { hitIncludesObjectOrChild, installClickAwayDismiss } from '../ui/clickAwayDismiss';
-import { createActionTabs, type ActionTabsHandle } from '../ui/actionTabs';
-import { ItemCard, CardActionTabConfig } from '../ui/ItemCard';
+import { type PackLayout, packLayout } from './packLayout';
+import { type PackCard, dealPackCard, markPackCardUsed, posePackCard } from './packCards';
+import { heading, sign, cell } from '../ui/frontier';
+import { flourish, trailText, fitText, trailIcon } from '../ui/trailArt';
+import { wireTapOnlySession } from '../ui/pointerDragSession';
+import { DiceRowBackdrop } from './game/DiceRowBackdrop';
 import { clearSceneCardTooltips } from '../ui/itemCard/cardTooltipRegistry';
-import { addDiceCardVisual } from '../ui/DiceCardVisual';
 import { EquipmentBar } from '../ui/EquipmentBar';
 import {
   ConsumableBar,
   type ConsumableTargetingCommitRequest,
   type ConsumableTargetingRequest,
 } from '../ui/ConsumableBar';
-import { computeFittedRowSpacing } from '../ui/SceneLayout';
 import { createRunSceneShell, type RunSceneShell } from './runSceneShell';
 import { computeDiceRowLayout, getArcOffset, getRowXPositions } from './game/diceRowGeometry';
 import { DiceMarqueeSelection } from './game/DiceMarqueeSelection';
 import { armPackCardTargeting, commitConsumableTargetingFlow } from '../../game/consumables/consumableFlowHarness';
-import { formatLineupTargetingInstruction } from '../../game/consumables/formatTargetingInstruction';
 import { type BoosterPackSaveData, deserializePackItem, serializePackItem } from '../../game/SaveLoad';
 import { ConsumableBarTargetingBridge } from './game/ConsumableBarTargetingBridge';
 import { getSceneState, sceneActions } from '../../game/store/sceneStore';
 import type { BoosterPackSceneState } from '../../game/store/types';
-import trailGuidesData from '../../data/trail_guides';
-import supplyCardsData from '../../data/supply_cards';
-import frontierEncountersData from '../../data/frontier_encounters';
 import { needsCursedAcquisitionConfirm, showCursedAcquisitionConfirmModal } from '../ui/CursedAcquisitionConfirmModal';
-
-const CARD_RADIUS = UI.CARD_RADIUS;
-
-const CATEGORY_COLORS: Record<string, number> = {
-  dice: 0x8b4513,
-  supply: 0x2e8b57,
-  trail_guide: 0x4682b4,
-  frontier: 0x8b008b,
-  equipment: 0xb8860b,
-};
-
-interface CardSprite {
-  container: Phaser.GameObjects.Container;
-  item: PackItem;
-  used: boolean;
-  useInProgress?: boolean;
-  index: number;
-  diceSprite?: DiceSprite;
-  itemCard?: ItemCard;
-  actionTabs?: ActionTabsHandle;
-}
 
 export class BoosterPackScene extends Scene {
   private packDef!: PackDefinition;
   private returnScene = 'Shop';
   private queuedPackDefIds: string[] = [];
   private contents: PackItem[];
-  private cardSprites: CardSprite[] = [];
+  private cardSprites: PackCard[] = [];
   private picksRemaining: number;
   private effectivePickCount: number;
   private skipBtn: Button;
@@ -106,16 +78,17 @@ export class BoosterPackScene extends Scene {
   private contentCX: number = 0;
   private contentW: number = 0;
   private contentTop: number = 0;
-  private contentBottom: number = 0;
-  private cardScale: number = 1;
-  private cardW: number = UI.CARD_W;
-  private cardH: number = UI.CARD_H;
-  private cardY: number = 0;
+  private table: PackLayout;
+  private tray?: DiceRowBackdrop;
+  private useButton: Button;
+  private bumpButtons: Button[] = [];
+  private titleText: Phaser.GameObjects.Text;
+  private titleRule: Phaser.GameObjects.Graphics;
   private hasDiceSelectionLineup: boolean = false;
 
   // Dice lineup (displayed above cards; data lives in scene store)
   private lineupSprites: DiceSprite[] = [];
-  private lineupLockIcons: Phaser.GameObjects.Text[] = [];
+  private lineupLockIcons: Phaser.GameObjects.Image[] = [];
   private lineupY: number = 0;
   private consumableBarBridge!: ConsumableBarTargetingBridge;
 
@@ -123,8 +96,8 @@ export class BoosterPackScene extends Scene {
   private lineupDragReorder!: HorizontalDragReorder<DiceSprite>;
   private lineupMarquee!: DiceMarqueeSelection;
 
-  // Active card tab state
-  private activeTabCard: CardSprite | null = null;
+  // Pack selection
+  private selectedCard: PackCard | null = null;
   private dismissClickAway: (() => void) | null = null;
   private pendingUsedCardIndices: number[] = [];
 
@@ -214,7 +187,7 @@ export class BoosterPackScene extends Scene {
     this.lineupLockIcons = [];
     const storedSelection = getSceneState().boosterPack?.lineupSelectedDieIds;
     sceneActions.patchPackLineupSelection(storedSelection ?? []);
-    this.activeTabCard = null;
+    this.selectedCard = null;
 
     this.initLineupDragReorder();
     this.lineupMarquee = new DiceMarqueeSelection({
@@ -226,23 +199,25 @@ export class BoosterPackScene extends Scene {
       onSpriteHit: (sprite, playSound, _isRightClick) => this.toggleLineupDieSelection(sprite, playSound),
       onSelectionComplete: () => {
         this.updateInstructionText();
-        this.updateActiveTabEnabled();
+        this.updateUseControls();
       },
       onDragBegin: () => {},
     });
 
     this.scale.on('resize', this.onResize, this);
-    this.events.on('shutdown', () => {
+    this.events.once('shutdown', () => {
       this.scale.off('resize', this.onResize, this);
       this.lineupDragReorder.stop();
       this.lineupMarquee?.stopTracking();
       this.lineupMarquee?.destroy();
       this.clearDismissClickAway();
+      this.tray = undefined;
       this.runShell?.destroy();
       this.runShell = null;
     });
 
     this.buildLayout();
+    EventBus.emit(Events.SCENE_READY, this);
   }
 
   private initLineupDragReorder(): void {
@@ -250,7 +225,7 @@ export class BoosterPackScene extends Scene {
       scene: this,
       getItems: () => this.lineupSprites,
       getSlotPositions: (count) => {
-        const diceLayout = computeDiceRowLayout(count, this.contentW);
+        const diceLayout = this.rowLayout(count);
         const positions = getRowXPositions(count, this.contentCX, diceLayout.spacing);
         return positions.map((x, i) => {
           const arc = getArcOffset(i, count, diceLayout.scale);
@@ -266,8 +241,7 @@ export class BoosterPackScene extends Scene {
         sprite.emit('pointerout');
         DiceSprite.suppressTooltips = true;
         sprite.setDepth(30);
-        sprite.scaleX = 1.1;
-        sprite.scaleY = 1.1;
+        sprite.setScale(this.table.diceScale * UI.MARKET.OPEN_SCALE);
       },
       onMoveItem: (sprite, pointer, ctx) => {
         sprite.rotation = ctx.swing;
@@ -290,8 +264,9 @@ export class BoosterPackScene extends Scene {
         });
         this.lineupLockIcons[index]?.setPosition(slot.x, slot.y + this.getLineupLockIconOffsetY());
       },
+      getSettleScale: () => ({ scaleX: this.table.diceScale, scaleY: this.table.diceScale }),
       getSettleSlot: (_sprite, index, count) => {
-        const diceLayout = computeDiceRowLayout(count, this.contentW);
+        const diceLayout = this.rowLayout(count);
         const positions = getRowXPositions(count, this.contentCX, diceLayout.spacing);
         const arc = getArcOffset(index, count, diceLayout.scale);
         return {
@@ -307,7 +282,7 @@ export class BoosterPackScene extends Scene {
       onDragEnd: (sprite) => {
         const idx = this.lineupSprites.indexOf(sprite);
         const count = this.lineupSprites.length;
-        const diceLayout = computeDiceRowLayout(count, this.contentW);
+        const diceLayout = this.rowLayout(count);
         const positions = getRowXPositions(count, this.contentCX, diceLayout.spacing);
         const arc = getArcOffset(idx, count, diceLayout.scale);
         const settleY = this.lineupY + arc.y;
@@ -321,10 +296,10 @@ export class BoosterPackScene extends Scene {
     });
   }
 
-  private buildLayout(): void {
+  private buildLayout(animate = true): void {
     this.runShell?.destroy();
     this.runShell = createRunSceneShell(this, {
-      layout: { bgKey: null, felt: true, sidebarTitle: 'BOOSTER PACK' },
+      layout: { vista: 2, sidebarTitle: 'BOOSTER PACK' },
       consumableReturnScene: 'BoosterPack',
       showConsumableFailurePopup: false,
       autoDestroyOnShutdown: false,
@@ -340,10 +315,6 @@ export class BoosterPackScene extends Scene {
     this.contentCX = layout.contentCX;
     this.contentW = layout.contentW;
     this.contentTop = layout.contentTop;
-    this.contentBottom = layout.contentBottom;
-    this.cardScale = layout.cardBar.cardScale;
-    this.cardW = UI.CARD_W * this.cardScale;
-    this.cardH = UI.CARD_H * this.cardScale;
 
     this.equipBar.on('equipment-changed', () => this.updateEquipHints());
     this.consumableBar.on('consumable-changed', () => this.updateEquipHints());
@@ -369,7 +340,7 @@ export class BoosterPackScene extends Scene {
     });
     this.consumableBar.setTargetingStateProvider(() => this.consumableBarBridge.getTargetingState());
     this.consumableBar.on('consumable-arm-targeting', (payload: ConsumableTargetingRequest) => {
-      this.dismissActiveTab();
+      this.dismissSelection();
       void this.consumableBarBridge.arm(this.consumableBar, payload.index, payload.instance);
     });
     this.consumableBar.on('consumable-commit-targeting', (payload: ConsumableTargetingCommitRequest) => {
@@ -382,139 +353,78 @@ export class BoosterPackScene extends Scene {
     // Show equipment hints
     this.updateEquipHints();
 
-    const uiScale = layout.uiScale;
-    const titleFontSize = Math.max(20, Math.floor(28 * uiScale));
-    const picksFontSize = Math.max(13, Math.floor(16 * uiScale));
-
-    // ─── Pack name (below equip/consumable bars, inside content area) ───
-    const titleY = this.contentTop + Math.floor(32 * uiScale);
-    this.add
-      .text(this.contentCX, titleY, this.packDef.name, {
-        fontFamily: FONTS.HEADING,
-        fontSize: `${titleFontSize}px`,
-        color: TEXT_COLORS.PRIMARY,
-        stroke: '#000000',
-        strokeThickness: 3,
-      })
-      .setOrigin(0.5);
-
-    // Instructions / picks remaining
-    this.picksText = this.add
-      .text(this.contentCX, titleY + Math.floor(32 * uiScale), '', {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: `${picksFontSize}px`,
-        color: TEXT_COLORS.SECONDARY,
-      })
-      .setOrigin(0.5);
+    this.hasDiceSelectionLineup = this.shouldShowDiceLineup();
+    if (this.hasDiceSelectionLineup && !gameFacade.pack.getLineupDice().length) gameFacade.pack.initLineup();
+    const dice = this.hasDiceSelectionLineup ? gameFacade.pack.getLineupDice() : [];
+    const table = packLayout(layout, this.contents.length, dice.length);
+    this.table = table;
+    this.lineupY = table.lineupY;
+    const titleSize = table.low ? UI.FRONTIER.BODY : table.small ? UI.FRONTIER.SUBHEAD : UI.FRONTIER.HEADER;
+    const titleY = this.contentTop + table.headerH * (table.low ? 0.48 : 0.32);
+    const titleWidth = table.low ? this.contentW * 0.63 : this.contentW - UI.RUN.OUTER_PAD;
+    const tx = table.low ? layout.contentX + titleWidth / 2 : this.contentCX;
+    this.titleText = heading(this, tx, titleY, titleWidth, this.packDef.name, titleSize);
+    this.titleRule = this.add.graphics();
+    if (!table.low)
+      flourish(this.titleRule, tx, titleY, Math.min(this.contentW, UI.ROUTE.LIMIT_W), this.titleText.displayWidth);
+    const px = table.low ? layout.contentX + this.contentW * 0.82 : this.contentCX;
+    const py = table.low ? titleY : this.contentTop + table.headerH * 0.79;
+    this.picksText = trailText(this, px, py, '', UI.FRONTIER.SMALL, { color: TRAIL.GOLD, stroke: 2 });
+    this.instructionText = trailText(this, this.contentCX, table.instructionY, '', UI.FRONTIER.SMALL, {
+      color: TRAIL.TEXT,
+      stroke: 2,
+    }).setDepth(15);
     this.updatePicksText();
-
-    const headerBottom = titleY + Math.floor(52 * uiScale);
-
-    // ─── Dice lineup (above cards) — supply/frontier packs always show dice so pouch
-    // consumables (e.g. Raid) and non-targeting frontier cards can see the active pool.
-    const showLineup = this.shouldShowDiceLineup();
-    this.hasDiceSelectionLineup = showLineup;
-    let cardsAreaTop = headerBottom + Math.floor(16 * uiScale);
-    if (showLineup) {
-      const run = getRunState();
-      const spent = new Set(run.spentDiceIds);
-      const defaultLineupCount = Math.min(
-        selectEffectiveRollSize(run),
-        run.dice.filter((d) => !spent.has(d.id)).length,
-      );
-      const lineupDice = gameFacade.pack.getLineupDice();
-      const lineupCount = lineupDice.length > 0 ? lineupDice.length : defaultLineupCount;
-      const diceLayout = computeDiceRowLayout(Math.max(1, lineupCount), this.contentW);
-      this.lineupY = headerBottom + diceLayout.dieSize / 2 + Math.floor(100 * uiScale);
-      if (lineupDice.length === 0) {
-        gameFacade.pack.initLineup();
-      }
+    if (this.hasDiceSelectionLineup) {
+      this.tray = new DiceRowBackdrop(this);
       this.renderLineupFromStore();
-      if (gameFacade.consumable.targeting.active()) {
-        this.syncLineupFromTargetingSession();
-      }
-
-      const instructionY = this.lineupY + diceLayout.dieSize / 2 + UI.DICE_ARC_HEIGHT * diceLayout.scale + 12;
-      this.instructionText = this.add
-        .text(this.contentCX, instructionY, '', {
-          fontFamily: FONTS.PRIMARY,
-          fontSize: `${Math.max(12, Math.floor(14 * uiScale))}px`,
-          color: TEXT_COLORS.MUTED,
-        })
-        .setOrigin(0.5)
-        .setDepth(15);
-      cardsAreaTop = instructionY + Math.floor(20 * uiScale);
-    } else {
-      this.lineupY = 0;
-      this.instructionText = this.add.text(0, 0, '').setVisible(false);
+      if (gameFacade.consumable.targeting.active()) this.syncLineupFromTargetingSession();
     }
-
-    // ─── Cards (inventory-sized, shrink spacing to fit up to 4+ across on narrow screens) ───
-    const packPad = Math.max(8, Math.floor(12 * uiScale));
-    const cardAreaW = this.contentW - packPad * 2;
-    const cardSpacing = computeFittedRowSpacing(
-      this.contents.length,
-      cardAreaW,
-      this.cardW,
-      layout.cardBar.cardSpacing,
-    );
-    const totalCardsWidth = this.contents.length > 1 ? (this.contents.length - 1) * cardSpacing : 0;
-    const startX = this.contentCX - totalCardsWidth / 2;
-
-    const skipBtnY = this.contentBottom - Math.floor(36 * uiScale);
-    const cardsAreaBottom = skipBtnY - Math.floor(28 * uiScale);
-    this.cardY = cardsAreaTop + Math.max(this.cardH / 2, (cardsAreaBottom - cardsAreaTop) / 2);
-
-    for (let i = 0; i < this.contents.length; i++) {
-      const item = this.contents[i];
-      const x = startX + i * cardSpacing;
-      const { container, diceSprite, itemCard } = this.createCardDisplay(x, this.cardY, item);
-
-      const actionTabs =
-        itemCard === null
-          ? createActionTabs({
-              scene: this,
-              parent: container,
-              layout: {
-                cardW: this.cardW,
-                cardH: this.cardH,
-                cardScale: this.cardScale,
-                tabAnchorX: this.cardW / 2,
-                rightTabYOffset: 20,
-              },
-              liftParentForBottomTabs: false,
-            })
-          : undefined;
-
-      const sprite: CardSprite = {
-        container,
-        item,
-        used: false,
-        index: i,
-        diceSprite: diceSprite ?? undefined,
-        itemCard: itemCard ?? undefined,
-        actionTabs,
-      };
+    for (const [index, item] of this.contents.entries()) {
+      const sprite = dealPackCard(this, table, item, index, animate);
       this.cardSprites.push(sprite);
-
-      this.setupCardClick(sprite);
-    }
-
-    for (const idx of this.pendingUsedCardIndices) {
-      const sprite = this.cardSprites[idx];
-      if (sprite) sprite.used = true;
+      if (this.pendingUsedCardIndices.includes(index)) markPackCardUsed(this, table, sprite);
+      else this.setupCardClick(sprite);
     }
     this.pendingUsedCardIndices = [];
+    this.skipBtn = sign(
+      this,
+      table.skip,
+      'Skip',
+      'secondary',
+      () => this.onSkip(),
+      undefined,
+      UI.FRONTIER.BODY,
+    ).setDepth(50);
+    this.useButton = sign(
+      this,
+      table.confirm,
+      'Choose a card',
+      'primary',
+      () => this.useSelection(),
+      undefined,
+      UI.PACK.USE_LABEL,
+    ).setDepth(50);
+    this.bumpButtons = (['down', 'up'] as const).map((direction, i) =>
+      sign(
+        this,
+        cell(table.confirm, 2, i, table.footerGap),
+        direction === 'up' ? '+1' : '−1',
+        direction === 'up' ? 'primary' : 'warning',
+        () => this.useSelection(direction),
+      ).setDepth(50),
+    );
+    this.updateUseControls();
+    this.updateInstructionText();
+  }
 
-    // Skip button sits above the full-felt marquee zone (MARQUEE.ZONE_DEPTH = 5)
-    this.skipBtn = new Button(this, this.contentCX, skipBtnY, 'Skip', { variant: 'secondary', width: 140 });
-    this.skipBtn.setDepth(50);
-    this.skipBtn.onClick(() => this.onSkip());
+  private rowLayout(count: number) {
+    return computeDiceRowLayout(count, this.contentW, this.table.diceScale);
   }
 
   private getLineupLockIconOffsetY(): number {
     const count = Math.max(1, this.lineupSprites.length);
-    const { scale } = computeDiceRowLayout(count, this.contentW);
+    const { scale } = this.rowLayout(count);
     return DICE.SIZE * scale * 0.62;
   }
 
@@ -530,9 +440,23 @@ export class BoosterPackScene extends Scene {
     const selected = restoreSelection ?? new Set<string>();
     this.clearDiceLineupSprites();
 
-    if (dice.length === 0) return;
+    if (!dice.length) {
+      this.tray?.hide();
+      return;
+    }
 
-    const diceLayout = computeDiceRowLayout(dice.length, this.contentW);
+    const diceLayout = this.rowLayout(dice.length);
+    this.tray?.sync(
+      {
+        diceCount: dice.length,
+        rowY: this.lineupY,
+        diceScale: diceLayout.scale,
+        diceSpacing: diceLayout.spacing,
+        contentCenterX: this.contentCX,
+        hasLiftedDice: false,
+      },
+      true,
+    );
     const positions = getRowXPositions(dice.length, this.contentCX, diceLayout.spacing);
     const lockOffsetY = DICE.SIZE * diceLayout.scale * 0.62;
 
@@ -548,9 +472,7 @@ export class BoosterPackScene extends Scene {
       sprite.setDepth(10);
       this.lineupSprites.push(sprite);
 
-      const lockIcon = this.add
-        .text(x, y + lockOffsetY, '🔒', { fontSize: `${Math.max(11, Math.floor(14 * diceLayout.scale))}px` })
-        .setOrigin(0.5)
+      const lockIcon = trailIcon(this, 'lock', x, y + lockOffsetY, UI.PACK.LOCK_SIZE)
         .setDepth(11)
         .setVisible(false);
       this.lineupLockIcons.push(lockIcon);
@@ -588,15 +510,20 @@ export class BoosterPackScene extends Scene {
   }
 
   private setLineupInteractive(enabled: boolean): void {
-    const count = Math.max(1, this.lineupSprites.length);
-    const dieSize = computeDiceRowLayout(count, this.contentW).dieSize;
-    const hitArea = new Phaser.Geom.Rectangle(0, 0, dieSize, dieSize);
+    // Pointer rectangles are local. The sprite's scale already fits them to the tray.
+    const { spacing, scale } = this.rowLayout(Math.max(1, this.lineupSprites.length));
+    const w = Math.max(DICE.SIZE, Math.min(spacing, UI.RUN.TOUCH) / scale);
+    const h = Math.max(DICE.SIZE, UI.RUN.TOUCH / scale);
+    const hitArea = new Phaser.Geom.Rectangle((DICE.SIZE - w) / 2, (DICE.SIZE - h) / 2, w, h);
 
     for (const sprite of this.lineupSprites) {
       sprite.setDisabled(!enabled);
       if (enabled) {
         sprite.setInteractive(hitArea, Phaser.Geom.Rectangle.Contains);
-        if (sprite.input) sprite.input.cursor = 'grab';
+        if (sprite.input) {
+          sprite.input.hitArea = hitArea;
+          sprite.input.cursor = 'grab';
+        }
       } else {
         sprite.disableInteractive();
       }
@@ -629,7 +556,7 @@ export class BoosterPackScene extends Scene {
       if (!result.ok) return;
       this.syncLineupFromTargetingSession();
       this.consumableBarBridge.refreshTabs(this.consumableBar);
-      this.updateActiveTabEnabled();
+      this.updateUseControls();
       this.updateInstructionText();
       return;
     }
@@ -662,7 +589,7 @@ export class BoosterPackScene extends Scene {
 
     sceneActions.patchPackLineupSelection([...selected]);
     this.updateInstructionText();
-    this.updateActiveTabEnabled();
+    this.updateUseControls();
   }
 
   private canUseLineupMarquee(): boolean {
@@ -688,328 +615,77 @@ export class BoosterPackScene extends Scene {
     };
   }
 
-  // ─── Card Display ───
-
-  private createCardDisplay(
-    x: number,
-    y: number,
-    item: PackItem,
-  ): { container: Phaser.GameObjects.Container; diceSprite: DiceSprite | null; itemCard: ItemCard | null } {
-    const container = this.add.container(x, y);
-    const color = CATEGORY_COLORS[item.category] ?? 0x444444;
-    let diceSprite: DiceSprite | null = null;
-    let itemCard: ItemCard | null = null;
-
-    // Card background
-    const cardBg = this.add.graphics();
-    cardBg.fillStyle(color, 1);
-    cardBg.fillRoundedRect(-this.cardW / 2, -this.cardH / 2, this.cardW, this.cardH, CARD_RADIUS);
-    cardBg.lineStyle(2, 0x888888, 0.7);
-    cardBg.strokeRoundedRect(-this.cardW / 2, -this.cardH / 2, this.cardW, this.cardH, CARD_RADIUS);
-    container.add(cardBg);
-
-    if (item.category === 'dice' && item.die) {
-      // ─── Dice card layout ───
-      const diceBg = this.add.graphics();
-      diceBg.fillStyle(0x2a2a3a, 1);
-      diceBg.fillRoundedRect(-this.cardW / 2, -this.cardH / 2, this.cardW, this.cardH, CARD_RADIUS);
-      diceBg.lineStyle(2, 0x555577, 0.9);
-      diceBg.strokeRoundedRect(-this.cardW / 2, -this.cardH / 2, this.cardW, this.cardH, CARD_RADIUS);
-      container.add(diceBg);
-      const visual = addDiceCardVisual(this, container, item.die, {
-        cardWidth: this.cardW,
-        cardHeight: this.cardH,
-        cornerRadius: CARD_RADIUS,
-        showAuraLabel: true,
-        showStickerLabel: true,
-        interactive: true,
-      });
-      diceSprite = visual.diceSprite;
-    } else if (item.category === 'equipment' && item.equipmentDef) {
-      itemCard = new ItemCard(this, 0, 0, item.equipmentDef, {
-        mode: 'inventory',
-        equipment: item.equipmentPreview,
-        cardScale: this.cardScale,
-      });
-      itemCard.setTooltipContext(null, null);
-      container.add(itemCard);
-    } else if (item.category === 'trail_guide' && item.trailGuideId) {
-      const trailGuideData = trailGuidesData.find((guide) => guide.id === item.trailGuideId);
-      const trailGuideDef = trailGuideData
-        ? createTrailGuideConsumableDef(trailGuideData)
-        : {
-            ...item,
-            id: item.trailGuideId,
-            display: () => ({ hint: [], tooltip: [[{ text: item.description, style: 'text' as const }]] }),
-          };
-      itemCard = new ItemCard(this, 0, 0, trailGuideDef, {
-        mode: 'inventory',
-        textureKey: getConsumableAtlasKey('trail_guide'),
-        cardScale: this.cardScale,
-      });
-      itemCard.setTooltipContext(null, getItemDisplayContext());
-      container.add(itemCard);
-    } else if (item.category === 'supply' && item.supplyCardId) {
-      const supplyCardData = supplyCardsData.find((card) => card.id === item.supplyCardId);
-      const supplyDef = supplyCardData
-        ? createSupplyConsumableDef(supplyCardData)
-        : {
-            ...item,
-            id: item.supplyCardId,
-            display: () => ({ hint: [], tooltip: [[{ text: item.description, style: 'text' as const }]] }),
-          };
-      itemCard = new ItemCard(this, 0, 0, supplyDef, {
-        mode: 'inventory',
-        textureKey: getConsumableAtlasKey('supply'),
-        cardScale: this.cardScale,
-      });
-      itemCard.setTooltipContext(null, getItemDisplayContext());
-      container.add(itemCard);
-    } else if (item.category === 'frontier' && item.frontierEncounterId) {
-      const frontierData = frontierEncountersData.find((encounter) => encounter.id === item.frontierEncounterId);
-      const frontierDef = frontierData
-        ? createFrontierConsumableDef(frontierData)
-        : {
-            ...item,
-            id: item.frontierEncounterId,
-            display: () => ({ hint: [], tooltip: [[{ text: item.description, style: 'text' as const }]] }),
-          };
-      itemCard = new ItemCard(this, 0, 0, frontierDef, {
-        mode: 'inventory',
-        textureKey: getConsumableAtlasKey('frontier'),
-        cardScale: this.cardScale,
-      });
-      itemCard.setTooltipContext(null, getItemDisplayContext());
-      container.add(itemCard);
-    } else {
-      const catLabel = item.category.replace('_', ' ').toUpperCase();
-      const catText = this.add
-        .text(0, -this.cardH / 2 + 14, catLabel, {
-          fontFamily: FONTS.PRIMARY,
-          fontSize: '10px',
-          color: TEXT_COLORS.MUTED,
-        })
-        .setOrigin(0.5, 0);
-      container.add(catText);
-
-      const nameText = this.add
-        .text(0, -20, item.name, {
-          fontFamily: FONTS.PRIMARY,
-          fontSize: '14px',
-          color: TEXT_COLORS.PRIMARY,
-          align: 'center',
-          wordWrap: { width: this.cardW - 16 },
-        })
-        .setOrigin(0.5, 0.5);
-      container.add(nameText);
-
-      const descText = this.add
-        .text(0, 20, item.description, {
-          fontFamily: FONTS.PRIMARY,
-          fontSize: '11px',
-          color: TEXT_COLORS.SECONDARY,
-          align: 'center',
-          wordWrap: { width: this.cardW - 16 },
-        })
-        .setOrigin(0.5, 0);
-      container.add(descText);
-    }
-
-    container.setSize(this.cardW, this.cardH);
-    container.setInteractive(new Phaser.Geom.Rectangle(0, 0, this.cardW, this.cardH), Phaser.Geom.Rectangle.Contains);
-    container.setDepth(10);
-
-    return { container, diceSprite, itemCard };
-  }
-
-  // ─── Card Action Tabs (slide-out USE button) ───
-
-  private setupCardClick(sprite: CardSprite): void {
-    const { container, itemCard, diceSprite: diceSpriteChild } = sprite;
-
-    const clickHandler = () => {
-      if (sprite.used || this.picksRemaining <= 0) return;
-
-      // Toggle: if this card already has tabs, dismiss
-      if (this.activeTabCard === sprite) {
-        this.dismissActiveTab();
-        return;
-      }
-
-      // Dismiss any other card's tabs first
-      this.dismissActiveTab();
-
-      if (sprite.itemCard) {
-        sprite.itemCard.setTooltipContext(null, getItemDisplayContext());
-      }
-
-      // Lift card
-      this.tweens.add({
-        targets: container,
-        scaleX: 1.1,
-        scaleY: 1.1,
-        duration: 150,
-        ease: 'Back.easeOut',
-      });
-      container.setDepth(200);
-
-      // Build action tabs
-      const tabs = this.buildActionTabs(sprite);
-
-      // If no tabs available (e.g. second_helpings with no target), show popup
-      if (tabs.length === 0) {
-        // Undo the card lift
-        this.tweens.add({
-          targets: container,
-          scaleX: 1,
-          scaleY: 1,
-          duration: 150,
-        });
-        container.setDepth(10);
-        this.sound.play('sfx_cancel', { volume: 0.5 });
-        this.showFloatingText('Nothing to copy');
-        return;
-      }
-
-      this.showCardActionTabs(sprite, tabs);
-
-      this.activeTabCard = sprite;
-
-      if (this.cardNeedsDiceSelection(sprite.item)) {
-        this.beginPackCardTargeting(sprite);
-        this.updateInstructionText();
-        this.updateActiveTabEnabled();
-      }
-
-      // Install click-away dismiss
-      this.installActionTabClickAway();
-    };
-
-    container.on('pointerup', clickHandler);
-    if (diceSpriteChild) {
-      diceSpriteChild.on('pointerup', clickHandler);
-    }
-    if (itemCard) {
-      itemCard.on('pointerup', clickHandler);
-    }
-
-    container.on('pointerover', () => {
-      if (!sprite.used && this.activeTabCard !== sprite) {
-        this.tweens.add({ targets: container, scaleX: 1.05, scaleY: 1.05, duration: 80 });
-      }
+  // Card selection ── the tray and the footer stay available with the description open.
+  private setupCardClick(sprite: PackCard) {
+    const card = sprite.container;
+    card.on('pointerover', (pointer: Phaser.Input.Pointer) => {
+      if (!pointer.wasTouch && !sprite.used && this.selectedCard !== sprite)
+        posePackCard(this, this.table, sprite, 'hover');
     });
-    container.on('pointerout', () => {
-      if (!sprite.used && this.activeTabCard !== sprite) {
-        this.tweens.add({ targets: container, scaleX: 1, scaleY: 1, duration: 80 });
-      }
+    card.on('pointerout', () => {
+      if (!sprite.used && this.selectedCard !== sprite) posePackCard(this, this.table, sprite, 'hand');
+    });
+    card.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      wireTapOnlySession(this, sprite, pointer, card, {
+        canTap: () => card.active && !sprite.used && !sprite.useInProgress && this.picksRemaining > 0,
+        onTap: () => this.choosePackCard(sprite),
+      });
     });
   }
 
-  private buildPackUseTab(sprite: CardSprite, label: string, color: number, onUse: () => void): CardActionTabConfig {
-    const canAcquire = canAcquirePackCardItem(sprite.item);
-    return {
-      label,
-      color: canAcquire ? color : 0x555555,
-      textColor: canAcquire ? '#ffffff' : '#bbbbbb',
-      callback: () => {
-        if (!canAcquire) {
-          this.showPackCardPopup(sprite, 'No space!');
-          return;
-        }
-        void this.confirmCursedPackEquipmentUse(sprite, onUse);
-      },
-    };
+  private choosePackCard(sprite: PackCard) {
+    const same = this.selectedCard === sprite;
+    this.dismissSelection();
+    if (same) return;
+    this.selectedCard = sprite;
+    const card = sprite.container;
+    posePackCard(this, this.table, sprite, 'chosen');
+    card.setTooltipContext(null, getItemDisplayContext());
+    const bottom = this.hasDiceSelectionLineup
+      ? this.table.trayTop
+      : this.table.cardTop - UI.PACK.LIFT - UI.PACK.FOCUS_INSET;
+    card.showPackPreview(this.contentCX, bottom);
+    if (sprite.item.diceSelection) this.beginPackCardTargeting(sprite);
+    this.updateInstructionText();
+    this.updateUseControls();
+    this.watchSelectionDismissal();
   }
 
-  private async confirmCursedPackEquipmentUse(sprite: CardSprite, onUse: () => void): Promise<void> {
+  private useSelection(direction?: 'up' | 'down') {
+    const sprite = this.selectedCard;
+    if (!sprite || sprite.used || sprite.useInProgress || this.picksRemaining <= 0) return;
+    if (!canAcquirePackCardItem(sprite.item)) {
+      this.showPackCardPopup(sprite, 'No space!');
+      this.updateUseControls();
+      return;
+    }
+    if (direction) {
+      void this.onUsePackDiceCard(sprite, direction);
+      return;
+    }
+    void this.confirmCursedPackEquipmentUse(sprite, () => this.onUseCard(sprite));
+  }
+
+  private async confirmCursedPackEquipmentUse(sprite: PackCard, onUse: () => void): Promise<void> {
     const preview = sprite.item.category === 'equipment' ? sprite.item.equipmentPreview : undefined;
     if (needsCursedAcquisitionConfirm(preview)) {
       const confirmed = await showCursedAcquisitionConfirmModal(this, { confirmLabel: 'Use Anyway' });
-      if (!confirmed) return;
+      if (!confirmed || !this.scene.isActive() || !sprite.container.active) return;
     }
     onUse();
   }
 
-  private buildActionTabs(sprite: CardSprite): CardActionTabConfig[] {
-    const item = sprite.item;
-
-    // second_helpings needs a valid clone target
-    if (item.supplyCardId === 'second_helpings') {
-      if (!isSecondHelpingsCloneTarget(resolveLastUsedConsumableDef())) {
-        return [];
-      }
-    }
-
-    // BUMP_VALUE gets two tabs (+1 / -1)
-    if (item.diceSelection && item.diceSelection.effectType === 'BUMP_VALUE') {
-      return [
-        this.buildPackUseTab(sprite, '-1\nDOWN', 0x883333, () => {
-          void this.onUsePackDiceCard(sprite, 'down');
-        }),
-        this.buildPackUseTab(sprite, '+1\nUP', 0x338833, () => {
-          void this.onUsePackDiceCard(sprite, 'up');
-        }),
-      ];
-    }
-
-    return [
-      this.buildPackUseTab(sprite, 'USE', 0x338833, () => {
-        this.onUseCard(sprite);
-      }),
-    ];
-  }
-
-  private showCardActionTabs(sprite: CardSprite, tabs: CardActionTabConfig[]): void {
-    if (sprite.itemCard) {
-      sprite.itemCard.showActionTabs(tabs);
-    } else {
-      sprite.actionTabs?.show(tabs);
-    }
-  }
-
-  private hideCardActionTabs(sprite: CardSprite, animate: boolean): void {
-    if (sprite.itemCard) {
-      sprite.itemCard.hideActionTabs(animate);
-    } else {
-      sprite.actionTabs?.hide(animate);
-    }
-  }
-
-  private getCardActionTabContainers(sprite: CardSprite): Phaser.GameObjects.Container[] {
-    if (sprite.itemCard) {
-      return sprite.itemCard.getActionTabContainers();
-    }
-    return sprite.actionTabs?.getContainers() ?? [];
-  }
-
-  private dismissActiveTab(): void {
+  private dismissSelection() {
     const session = gameFacade.consumable.targeting.active();
-    if (session?.source.kind === 'pack_card') {
-      gameFacade.consumable.targeting.cancel();
-    }
-
-    if (this.activeTabCard) {
-      const sprite = this.activeTabCard;
-      this.hideCardActionTabs(sprite, true);
-
-      // Settle card back
-      if (!sprite.used) {
-        this.tweens.add({
-          targets: sprite.container,
-          scaleX: 1,
-          scaleY: 1,
-          duration: 150,
-          ease: 'Power2',
-        });
-        sprite.container.setDepth(10);
-      }
-
-      this.instructionText.setText('');
+    if (session?.source.kind === 'pack_card') gameFacade.consumable.targeting.cancel();
+    const sprite = this.selectedCard;
+    this.selectedCard = null;
+    if (sprite) {
+      sprite.container.hideTooltip();
+      if (!sprite.used) posePackCard(this, this.table, sprite, 'hand');
       this.updateInstructionText();
-
-      this.activeTabCard = null;
+      this.updateUseControls();
     }
-
     this.clearDismissClickAway();
   }
 
@@ -1020,23 +696,25 @@ export class BoosterPackScene extends Scene {
     }
   }
 
-  private installActionTabClickAway(): void {
+  private watchSelectionDismissal(): void {
     this.clearDismissClickAway();
     this.dismissClickAway = installClickAwayDismiss(this, {
       isInside: (hitObjects) => {
-        if (this.activeTabCard) {
-          const activeContainer = this.activeTabCard.container;
+        if (this.selectedCard) {
+          const activeContainer = this.selectedCard.container;
           if (hitIncludesObjectOrChild(hitObjects, activeContainer)) return true;
-          if (this.activeTabCard.itemCard && hitIncludesObjectOrChild(hitObjects, this.activeTabCard.itemCard)) {
+          if (
+            hitIncludesObjectOrChild(hitObjects, this.useButton) ||
+            this.bumpButtons.some((btn) => hitIncludesObjectOrChild(hitObjects, btn))
+          )
             return true;
-          }
         }
         for (const ds of this.lineupSprites) {
           if (hitIncludesObjectOrChild(hitObjects, ds)) return true;
         }
         return false;
       },
-      onDismiss: () => this.dismissActiveTab(),
+      onDismiss: () => this.dismissSelection(),
     });
   }
 
@@ -1051,46 +729,61 @@ export class BoosterPackScene extends Scene {
 
   // ─── Card Use Logic ───
 
-  private cardNeedsDiceSelection(item: PackItem): boolean {
-    // drawCount === 0 means "use scene lineup" for ENHANCE/DESTROY/CLONE/etc.
-    // drawCount > 0 means draw random dice (old pattern — but we now use lineup for all)
-    return !!item.diceSelection;
-  }
-
   private getLineupDiceConfig(): DiceSelectionConfig | null {
     const session = gameFacade.consumable.targeting.active();
     if (session?.diceSelection) return session.diceSelection;
-    return this.activeTabCard?.item.diceSelection ?? null;
+    return this.selectedCard?.item.diceSelection ?? null;
   }
 
-  private updateActiveTabEnabled(): void {
-    // For dice-selection cards, the USE tab should only be enabled when enough dice are selected
-    if (!this.activeTabCard) return;
-    if (!this.cardNeedsDiceSelection(this.activeTabCard.item)) return;
-
-    const config = this.activeTabCard.item.diceSelection!;
-    const selected = getPackLineupSelectedDieIds().length;
-    const enabled = isDiceSelectionReady(config, selected);
-
-    for (const tab of this.getCardActionTabContainers(this.activeTabCard)) {
-      tab.setAlpha(enabled ? 1 : 0.4);
-      if (enabled) {
-        tab.setInteractive();
-      } else {
-        tab.disableInteractive();
-      }
-    }
+  private updateUseControls() {
+    const sprite = this.selectedCard;
+    const item = sprite?.item;
+    const config = item?.diceSelection;
+    const bump = config?.effectType === 'BUMP_VALUE';
+    const hasSpace = !!item && canAcquirePackCardItem(item);
+    const cloneBlocked =
+      item?.supplyCardId === 'second_helpings' && !isSecondHelpingsCloneTarget(resolveLastUsedConsumableDef());
+    const needsDice = !!config && !isDiceSelectionReady(config, getPackLineupSelectedDieIds().length);
+    const ready = hasSpace && !needsDice && !cloneBlocked && this.picksRemaining > 0;
+    const prompt = needsDice && config ? this.dicePrompt(config) : '';
+    const label = !item
+      ? 'Choose a card'
+      : !hasSpace
+        ? 'No space'
+        : cloneBlocked
+          ? 'Nothing to copy'
+          : needsDice
+            ? prompt
+            : item.category === 'equipment'
+              ? 'Take equipment'
+              : item.category === 'dice'
+                ? 'Take die'
+                : 'Use card';
+    this.useButton.setVisible(!bump).setText(label).setEnabled(ready);
+    for (const button of this.bumpButtons) button.setVisible(bump).setEnabled(ready);
+    this.skipBtn.setEnabled(this.picksRemaining > 0);
   }
 
-  private updateInstructionText(): void {
+  private dicePrompt(config: DiceSelectionConfig) {
+    const min = getDiceSelectionMinPicks(config);
+    const max = getDiceSelectionMaxPicks(config);
+    return 'Select ' + (min === max ? min : min + '–' + max) + (max === 1 ? ' die' : ' dice');
+  }
+
+  private updateInstructionText() {
     const config = this.getLineupDiceConfig();
-    if (!config) {
-      this.instructionText.setText('');
-      return;
-    }
-
     const selected = getPackLineupSelectedDieIds().length;
-    this.instructionText.setText(formatLineupTargetingInstruction(config, selected));
+    const show = !!config && this.hasDiceSelectionLineup && (!this.table.low || !this.selectedCard);
+    const max = config ? getDiceSelectionMaxPicks(config) : 0;
+    const hint =
+      config?.effectType === 'CLONE'
+        ? 'Drag to reorder. The left die copies the right.'
+        : selected + ' of ' + max + ' dice selected';
+    fitText(this.instructionText.setText(hint), this.contentW - UI.RUN.GAP).setVisible(show);
+    const showTitle = !this.selectedCard && (!show || !this.table.low);
+    this.picksText.setVisible(showTitle);
+    this.titleText.setVisible(showTitle);
+    this.titleRule.setVisible(showTitle);
   }
 
   private shouldShowDiceLineup(): boolean {
@@ -1102,24 +795,14 @@ export class BoosterPackScene extends Scene {
     return canUseConsumable(def, { scene: 'booster_pack', source: 'pack_bar', visibleDieIds }).allowed;
   }
 
-  private lockPackCard(sprite: CardSprite): void {
-    sprite.itemCard?.prepareForRemoval();
-    sprite.container.disableInteractive();
-    this.dismissActiveTab();
+  private lockPackCard(sprite: PackCard): void {
+    sprite.container.prepareForRemoval();
+    this.dismissSelection();
   }
 
-  private unlockPackCardAfterFailedUse(sprite: CardSprite): void {
+  private unlockPackCardAfterFailedUse(sprite: PackCard): void {
     sprite.useInProgress = false;
-    sprite.container.setInteractive(
-      new Phaser.Geom.Rectangle(0, 0, this.cardW, this.cardH),
-      Phaser.Geom.Rectangle.Contains,
-    );
-    if (sprite.itemCard) {
-      sprite.itemCard.setInteractive(
-        new Phaser.Geom.Rectangle(0, 0, this.cardW, this.cardH),
-        Phaser.Geom.Rectangle.Contains,
-      );
-    }
+    sprite.container.setInteractive({ useHandCursor: true });
     sprite.container.setDepth(10);
     this.tweens.add({
       targets: sprite.container,
@@ -1129,14 +812,14 @@ export class BoosterPackScene extends Scene {
     });
   }
 
-  private beginPackCardUse(sprite: CardSprite): boolean {
+  private beginPackCardUse(sprite: PackCard): boolean {
     if (sprite.used || sprite.useInProgress) return false;
     sprite.useInProgress = true;
     this.lockPackCard(sprite);
     return true;
   }
 
-  private onUseCard(sprite: CardSprite): void {
+  private onUseCard(sprite: PackCard): void {
     if (sprite.used || sprite.useInProgress) return;
 
     const item = sprite.item;
@@ -1175,15 +858,16 @@ export class BoosterPackScene extends Scene {
     this.finishUseCard(sprite, equipmentPopInCount);
   }
 
-  private finishUseCard(sprite: CardSprite, equipmentPopInCount = 0): void {
+  private finishUseCard(sprite: PackCard, equipmentPopInCount = 0): void {
     sprite.used = true;
-    this.dismissActiveTab();
-    this.markCardUsed(sprite);
+    this.dismissSelection();
+    markPackCardUsed(this, this.table, sprite);
 
     this.picksRemaining--;
     sceneActions.markBoosterCardUsed(sprite.index);
     this.syncPackToStore();
     this.updatePicksText();
+    this.updateUseControls();
 
     gameFacade.pack.enqueueEquipmentPopIn(equipmentPopInCount);
     this.updateEquipHints();
@@ -1198,40 +882,7 @@ export class BoosterPackScene extends Scene {
     }
   }
 
-  private markCardUsed(sprite: CardSprite): void {
-    const { container, itemCard } = sprite;
-
-    if (itemCard) {
-      itemCard.markSold();
-    } else {
-      // Manual gray overlay for dice/generic cards
-      const overlay = this.add.graphics();
-      overlay.fillStyle(0x000000, 0.6);
-      overlay.fillRoundedRect(-this.cardW / 2, -this.cardH / 2, this.cardW, this.cardH, CARD_RADIUS);
-      container.add(overlay);
-
-      const usedLabel = this.add
-        .text(0, 0, 'USED', {
-          fontFamily: FONTS.HEADING,
-          fontSize: '18px',
-          color: '#aaaaaa',
-        })
-        .setOrigin(0.5);
-      container.add(usedLabel);
-    }
-
-    // Settle card scale
-    this.tweens.add({
-      targets: container,
-      scaleX: 1,
-      scaleY: 1,
-      duration: 150,
-    });
-    container.setDepth(5);
-    container.disableInteractive();
-  }
-
-  private showPackCardPopup(sprite: CardSprite, message: string): void {
+  private showPackCardPopup(sprite: PackCard, message: string): void {
     this.sound.play('sfx_cancel', { volume: 0.5 });
 
     const matrix = sprite.container.getWorldTransformMatrix();
@@ -1242,12 +893,13 @@ export class BoosterPackScene extends Scene {
       .text(worldX, worldY - 40, message, {
         fontFamily: FONTS.HEADING,
         fontSize: '24px',
-        color: '#ffffff',
-        stroke: '#000000',
+        color: TRAIL.TEXT,
+        stroke: TRAIL.DARK,
         strokeThickness: 3,
       })
       .setOrigin(0.5)
       .setDepth(1000);
+    fitText(text, this.contentW - UI.RUN.OUTER_PAD);
 
     this.tweens.add({
       targets: text,
@@ -1262,15 +914,16 @@ export class BoosterPackScene extends Scene {
 
   private showFloatingText(message: string): void {
     const text = this.add
-      .text(this.contentCX, this.lineupY, message, {
+      .text(this.contentCX, this.lineupY || this.table.cardTop, message, {
         fontFamily: FONTS.HEADING,
         fontSize: '24px',
-        color: '#66ff66',
-        stroke: '#000000',
+        color: TRAIL.GREEN,
+        stroke: TRAIL.DARK,
         strokeThickness: 3,
       })
       .setOrigin(0.5)
       .setDepth(1000);
+    fitText(text, this.contentW - UI.RUN.OUTER_PAD);
 
     this.tweens.add({
       targets: text,
@@ -1284,17 +937,15 @@ export class BoosterPackScene extends Scene {
 
   // ─── Helpers ───
 
-  private updatePicksText(): void {
-    if (this.picksRemaining <= 0) {
-      this.picksText.setText('All picks used!');
-    } else {
-      const total = this.effectivePickCount;
-      const used = total - this.picksRemaining;
-      this.picksText.setText(`Use ${this.picksRemaining} more (${used}/${total} used)`);
-    }
+  private updatePicksText() {
+    const count = this.picksRemaining;
+    const label = count > 0 ? count + (count === 1 ? ' pick left' : ' picks left') : 'All picks used';
+    fitText(this.picksText.setText(label), this.table.low ? this.contentW * 0.32 : this.contentW);
   }
 
   private onSkip(): void {
+    if (!this.picksRemaining) return;
+    this.dismissSelection();
     gameFacade.pack.skipPack();
     this.exitBoosterPackFlow();
   }
@@ -1323,14 +974,16 @@ export class BoosterPackScene extends Scene {
 
   private tearDownPackLayout(): void {
     clearSceneCardTooltips(this);
-    this.dismissActiveTab();
+    this.dismissSelection();
     this.lineupDragReorder.stop();
     this.lineupMarquee?.stopTracking();
     this.lineupMarquee?.destroy();
     this.clearDiceLineupSprites();
+    this.tray?.destroy();
+    this.tray = undefined;
 
     for (const sprite of this.cardSprites) {
-      sprite.itemCard?.hideTooltip();
+      sprite.container.hideTooltip();
       if (sprite.container.scene) {
         sprite.container.disableInteractive();
         sprite.container.removeAllListeners();
@@ -1338,7 +991,7 @@ export class BoosterPackScene extends Scene {
       }
     }
     this.cardSprites = [];
-    this.activeTabCard = null;
+    this.selectedCard = null;
 
     this.runShell?.destroy();
     this.runShell = null;
@@ -1359,9 +1012,11 @@ export class BoosterPackScene extends Scene {
       this.returnScene = stored.returnScene;
     }
 
-    this.syncPackToStore();
+    const selected = this.selectedCard?.index;
     this.tearDownPackLayout();
-    this.buildLayout();
+    this.buildLayout(false);
+    if (selected !== undefined && this.cardSprites[selected] && !this.cardSprites[selected].used)
+      this.choosePackCard(this.cardSprites[selected]);
   }
 
   private updateEquipHints(): void {
@@ -1384,7 +1039,7 @@ export class BoosterPackScene extends Scene {
     };
   }
 
-  private beginPackCardTargeting(sprite: CardSprite): boolean {
+  private beginPackCardTargeting(sprite: PackCard): boolean {
     const item = sprite.item;
     const config = item.diceSelection;
     const defId = resolvePackItemDefId(item);
@@ -1404,7 +1059,7 @@ export class BoosterPackScene extends Scene {
     return true;
   }
 
-  private async onUsePackDiceCard(sprite: CardSprite, bumpDirection?: 'up' | 'down'): Promise<void> {
+  private async onUsePackDiceCard(sprite: PackCard, bumpDirection?: 'up' | 'down'): Promise<void> {
     if (sprite.used || sprite.useInProgress) return;
     if (!sprite.item.diceSelection) return;
 
@@ -1420,7 +1075,7 @@ export class BoosterPackScene extends Scene {
     if (!result.ok) {
       this.showFloatingText(result.reason ?? 'Could not apply card');
       this.sound.play('sfx_cancel', { volume: 0.5 });
-      this.updateActiveTabEnabled();
+      this.updateUseControls();
       return;
     }
 

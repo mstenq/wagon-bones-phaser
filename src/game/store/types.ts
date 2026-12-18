@@ -283,6 +283,8 @@ export interface TrailEventResolvedDisplay {
   gainedDiceIds: string[];
   enhancedDiceBeforeCount: number;
   equipmentCountBeforeResolve: number;
+  /** Confirmed sacrifices must not be asked for again after a rotate or reload. */
+  sacrificedEquipmentIds?: string[];
   negatedNegativeEffects?: boolean;
   negationSource?: 'omen_stone' | 'saint_elmos_shield' | 'trail_repair_kit';
   message?: string;

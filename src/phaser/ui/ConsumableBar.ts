@@ -2,7 +2,7 @@
 // Right-side bar showing consumable cards (supply cards, trail guides, frontier encounters).
 // Extends CardBar with USE action and consumable-specific card creation.
 
-import { Scene } from 'phaser';
+import { Scene, type GameObjects } from 'phaser';
 import { getItemDisplayContext } from '../../game/displayContext';
 import { type ConsumableDef, type ConsumableInstance, getConsumableAtlasKey } from '../../game/ConsumablesSystem';
 import { consumableActions } from '../../game/store/actions/consumableActions';
@@ -13,10 +13,10 @@ import {
   selectConsumableBarSlotLabel,
   selectConsumableBarSnapshot,
 } from '../../game/store/selectors/uiSelectors';
-import { UI } from '../../game/Constants';
-import { ItemCard, CardActionTabConfig } from './ItemCard';
+import { ItemCard, type InventoryAction } from './ItemCard';
+import { DiceSprite } from './DiceSprite';
 import { CardBar } from './CardBar';
-import { computeCompactCardSpacing, type CardBarMetrics } from './SceneLayout';
+import type { CardBarMetrics } from './SceneLayout';
 import { bindGameObject } from '../store/subscribe';
 
 export type ConsumableTargetingRequest = {
@@ -48,14 +48,14 @@ export class ConsumableBar extends CardBar {
   private suppressTabDismissCancel = false;
 
   constructor(scene: Scene, x: number, y: number, width: number, height: number, cardLayout: CardBarMetrics) {
-    super(scene, x, y, width, height, cardLayout);
+    super(scene, x, y, width, height, cardLayout, 'consumables');
 
     bindGameObject(this, runStore, selectConsumableBarSnapshot, () => this.onStoreConsumablesChanged(), {
       equalityFn: (a, b) => a === b,
     });
     bindGameObject(this, runStore, selectConsumableBarSlotLabel, (label) => {
       this.slotLabel = label;
-      this.slotCountText.setText(label);
+      this.setSlotLabel(label);
     });
     bindGameObject(this, runStore, selectCanUseSecondHelpings, (canUse) => {
       this.canUseSecondHelpings = canUse;
@@ -143,17 +143,6 @@ export class ConsumableBar extends CardBar {
     return this.cards[index];
   }
 
-  /** Consumables fan/overlap in a narrow bar; compress further only when slots exceed width. */
-  protected getCardSpacing(count: number): number {
-    if (count <= 1) return 0;
-    const cardW = UI.CARD_W * this.cardScale;
-    const availableW = this.barWidth - this.barPadding * 2 - cardW;
-    const compactSpacing = computeCompactCardSpacing(cardW);
-    const neededW = (count - 1) * compactSpacing;
-    if (neededW <= availableW) return compactSpacing;
-    return availableW / (count - 1);
-  }
-
   protected getSlotLabel(): string {
     return this.slotLabel || selectConsumableBarSlotLabel();
   }
@@ -174,27 +163,26 @@ export class ConsumableBar extends CardBar {
     return card;
   }
 
-  protected buildActionTabs(card: ItemCard, index: number): CardActionTabConfig[] | null {
+  protected buildActionTabs(card: ItemCard, index: number): InventoryAction[] | null {
     const consumable = resolveConsumableList()[index];
     if (!consumable) return null;
 
-    const tabs: CardActionTabConfig[] = [];
+    const tabs: InventoryAction[] = [];
     const targetingState = this.targetingStateProvider?.() ?? null;
     const isArmed = targetingState?.activeIndex === index;
 
     if (isArmed) {
       if (targetingState.needsBumpDirection) {
         tabs.push({
-          label: '-1\nDOWN',
-          color: targetingState.diceReady ? 0x883333 : 0x555555,
-          textColor: targetingState.diceReady ? '#ffffff' : '#bbbbbb',
+          label: '−1 Down',
+          variant: 'warning',
+          targeting: true,
           disabled: !targetingState.diceReady,
           callback: () => this.onCommitTargeting(consumable, index, 'down'),
         });
         tabs.push({
-          label: '+1\nUP',
-          color: targetingState.diceReady ? 0x338833 : 0x555555,
-          textColor: targetingState.diceReady ? '#ffffff' : '#bbbbbb',
+          label: '+1 Up',
+          targeting: true,
           disabled: !targetingState.diceReady,
           callback: () => this.onCommitTargeting(consumable, index, 'up'),
         });
@@ -202,9 +190,8 @@ export class ConsumableBar extends CardBar {
       }
 
       tabs.push({
-        label: 'USE',
-        color: targetingState.ready ? 0x2255aa : 0x555555,
-        textColor: targetingState.ready ? '#ffffff' : '#bbbbbb',
+        label: 'Use',
+        targeting: true,
         disabled: !targetingState.ready,
         callback: () => this.onCommitTargeting(consumable, index),
       });
@@ -216,15 +203,14 @@ export class ConsumableBar extends CardBar {
 
     if (canUse && canUseInScene) {
       tabs.push({
-        label: 'USE',
-        color: 0x2255aa,
+        label: 'Use',
         callback: () => this.onUseConsumable(card, index),
       });
     }
 
     tabs.push({
-      label: `SELL\n$${consumable.sellValue}`,
-      color: 0x338833,
+      label: `Sell $${consumable.sellValue}`,
+      variant: 'danger',
       callback: () => this.animateSellCard(card, index),
     });
 
@@ -238,6 +224,10 @@ export class ConsumableBar extends CardBar {
   protected onSellComplete(index: number): void {
     consumableActions.sellConsumable(index);
     this.emit('consumable-changed');
+  }
+
+  protected isActionTarget(hit: GameObjects.GameObject): boolean {
+    return this.targetingStateProvider?.().activeIndex != null && hit instanceof DiceSprite;
   }
 
   protected onActionTabsDismissed(card: ItemCard, index: number): void {

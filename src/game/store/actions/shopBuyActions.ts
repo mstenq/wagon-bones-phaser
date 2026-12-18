@@ -1,6 +1,7 @@
 // ─── Shop purchase actions (No Phaser imports) ───
 
 import type { Die } from '../../types';
+import { hasRoomForCreatedEquipment } from '../../consumables/consumableUseContext';
 import type { EquipmentDef, EquipmentInstance } from '../../ItemsSystem';
 import type { ConsumableDef } from '../../ConsumablesSystem';
 import {
@@ -55,7 +56,7 @@ export const shopBuyActions = {
 
   buyConsumable(def: ConsumableDef, cost: number): ShopBuyResult {
     const state = getRunState();
-    if (!consumableActions.canAddConsumable(def, state)) {
+    if (!hasRoomForCreatedEquipment(def, state) || !consumableActions.canAddConsumable(def, state)) {
       return { ok: false, reason: 'no_space' };
     }
     if (!economyActions.trySpend(cost)) return { ok: false, reason: 'cant_afford' };
@@ -64,6 +65,7 @@ export const shopBuyActions = {
   },
 
   buyAndUseConsumable(def: ConsumableDef, cost: number, context: ConsumableEffectContext = {}): UseConsumableResult {
+    if (!hasRoomForCreatedEquipment(def)) return { success: false, failReason: 'Equipment slots full!' };
     if (def.id === 'second_helpings' && !isSecondHelpingsCloneTarget(resolveLastUsedConsumableDef())) {
       return { success: false, failReason: 'No previous consumable used!' };
     }

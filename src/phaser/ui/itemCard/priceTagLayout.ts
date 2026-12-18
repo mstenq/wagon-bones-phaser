@@ -1,23 +1,12 @@
 import { UI } from '../../../game/Constants';
 
-export interface PriceTagMetrics {
-  tagScale: number;
-  fontSize: number;
-  tagW: number;
-  tagH: number;
-  gap: number;
-  /** Vertical space reserved above the card top (gap + full tag height). */
-  spaceAbove: number;
-}
-
-/** Price-tag scale that respects CARD_PRICE_TAG_FONT_MIN on compact layouts. */
-export function computePriceTagMetrics(cardScale: number): PriceTagMetrics {
-  const fontAtScale = UI.CARD_PRICE_TAG_FONT * cardScale;
-  const fontSize = Math.max(UI.CARD_PRICE_TAG_FONT_MIN, Math.round(fontAtScale));
-  const tagScale = fontSize / UI.CARD_PRICE_TAG_FONT;
-  const tagH = UI.CARD_PRICE_TAG_H * tagScale;
-  const tagW = UI.CARD_PRICE_TAG_W * tagScale;
-  const gap = UI.CARD_PRICE_TAG_GAP * tagScale;
-  const spaceAbove = Math.ceil(gap + tagH);
-  return { tagScale, fontSize, tagW, tagH, gap, spaceAbove };
+/** Shop tags keep readable type as the card row shrinks. */
+export function computePriceTagMetrics(cardScale: number) {
+  const M = UI.MARKET;
+  const scale = Math.min(1, cardScale);
+  const tagH = Math.max(M.PRICE_MIN_H, Math.round(M.PRICE_H * scale));
+  const tagW = Math.max(M.PRICE_MIN_W, Math.round(M.PRICE_W * scale));
+  const gap = Math.round(M.PRICE_GAP * scale);
+  const fontSize = Math.max(M.PRICE_MIN_FONT, Math.round(M.PRICE_FONT * scale));
+  return { tagW, tagH, gap, fontSize, spaceAbove: tagH + gap };
 }

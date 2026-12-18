@@ -43,14 +43,21 @@ export function trackCardTooltip(scene: Scene, tooltip: ItemCardTooltip): () => 
   };
 }
 
+/** A click or tap takes precedence over mouse hover anywhere in the scene. */
+export function hasPinnedCardTooltip(scene: Scene): boolean {
+  const set = tooltipsByScene.get(scene);
+  if (!set) return false;
+  for (const tooltip of set) {
+    if (tooltip.isPinned) return true;
+  }
+  return false;
+}
+
 /** Hide all tracked tooltips for a scene (called automatically on scale resize). */
 export function clearSceneCardTooltips(scene: Scene): void {
   const set = tooltipsByScene.get(scene);
   if (!set) return;
 
-  for (const tooltip of set) {
-    tooltip.hide();
-  }
-  set.clear();
-  tooltipsByScene.delete(scene);
+  // Cards that survive a resize stay registered until their own destroy or shutdown.
+  for (const tooltip of set) tooltip.hide();
 }

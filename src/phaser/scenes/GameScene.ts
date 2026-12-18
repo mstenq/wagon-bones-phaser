@@ -43,9 +43,11 @@ import {
 } from '../../game/store/selectors/roundSelectors';
 import { selectAvailableDice, selectCurrentBoss, selectSpentDice } from '../../game/store/selectors/runSelectors';
 import { D } from '../../game/scoreMath';
-import { COLORS, TEXT_COLORS, FONTS, UI, ANIM, MARQUEE, GAMEPLAY } from '../../game/Constants';
+import { COLORS, FONTS, UI, ANIM, MARQUEE, GAMEPLAY } from '../../game/Constants';
 import { DiceSprite } from '../ui/DiceSprite';
-import { Button } from '../ui/Button';
+import { addTrailSky } from './game/trailSky';
+import { buildPlayControls } from './game/playControls';
+import { computeGameHudLayout } from './game/gameHudLayout';
 import { Sidebar } from '../ui/Sidebar';
 import { EquipmentBar } from '../ui/EquipmentBar';
 import {
@@ -57,11 +59,9 @@ import { DicePouch } from '../ui/DicePouch';
 import { TagStack } from '../ui/TagStack';
 import {
   applyCoverBackgroundImage,
-  computeGameHudLayout,
   computeLayoutMetricsFromScene,
   createLayout,
   getContentBackgroundRegion,
-  type LayoutResult,
 } from '../ui/SceneLayout';
 import { RoundModificationsModal } from '../ui/RoundModificationsModal';
 import { shouldPromptRoundModifications } from '../../game/store/selectors/uiSelectors';
@@ -75,13 +75,14 @@ import { getGameplayPreferences } from '../../game/GameplayPreferences';
 import { isTutorialSeen } from '../../game/TutorialPreferences';
 import { tryEnqueueTutorial } from '../../game/tutorialEnqueue';
 import { resolveConsumableList, resolveEquipmentList } from '../../game/store/resolve';
-import { computeDiceDisplayScale, computeDiceSpacing, getArcOffset } from './game/diceRowGeometry';
+import { computeDiceSpacing, getArcOffset } from './game/diceRowGeometry';
 import { ConsumableBarTargetingBridge } from './game/ConsumableBarTargetingBridge';
 import { GameConsumableTargetingController } from './game/GameConsumableTargetingController';
 import { PlayAreaDiceController } from './game/PlayAreaDiceController';
 import { DiceMarqueeSelection } from './game/DiceMarqueeSelection';
 import { RollRowController } from './game/RollRowController';
 import { ScoreRowLayout, type ScoreLayoutGate } from './game/ScoreRowLayout';
+import { LoadedDieControl } from './game/LoadedDieControl';
 import { GameSceneDevPanel } from './game/GameSceneDevPanel';
 import { DiceRowBackdropController } from './game/DiceRowBackdropController';
 import { DiceSelectionDotsController } from './game/DiceSelectionDotsController';
@@ -99,12 +100,12 @@ export class GameScene extends Scene {
   // Layout helpers
   private contentCX: number = 0;
   private contentW: number = 0;
-  private sidebarW: number = 0;
 
   // Roll-phase dice row + marquee selection
   private rollRow!: RollRowController;
   private rollMarquee!: DiceMarqueeSelection;
   private scoreRowLayout!: ScoreRowLayout;
+  private loadedDie: LoadedDieControl;
   private devPanel!: GameSceneDevPanel;
 
   // Pre-roll hand row (SELECT phase)
@@ -112,24 +113,13 @@ export class GameScene extends Scene {
   private diceRowBackdropController!: DiceRowBackdropController;
   private diceSelectionDotsController!: DiceSelectionDotsController;
 
-  // Buttons
-  private readyBtn: Button;
-  private rollBtn: Button;
-  private rerollBtn: Button;
-  private scoreBtn: Button;
-  private continueBtn: Button;
-  private skipAnimBtn: Button;
-
-  // Instruction text
-  private instructionText: Phaser.GameObjects.Text;
-  private bossWarningText: Phaser.GameObjects.Text;
+  private controls: ReturnType<typeof buildPlayControls>;
+  private diceScale = 1;
 
   // Roll-phase dice UI: selected = score hand; rerollLocked = keep face, not scored;
   // selected_locked = boss bounty (forced score + no reroll)
   private selectedDiceIds: Set<string> = new Set();
   private rerollLockedDiceIds: Set<string> = new Set();
-  // Sort control
-  private sortBtn: Button;
 
   // HUD layout (recomputed on resize)
   private rollRowY = 0;
@@ -200,14 +190,15 @@ export class GameScene extends Scene {
       }
     }
 
-    this.game.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    const blockContextMenu = (event: Event) => event.preventDefault();
+    this.game.canvas.addEventListener('contextmenu', blockContextMenu);
 
     this.scale.on('resize', this.onResize, this);
-    this.events.on('shutdown', () => {
+    this.events.once('shutdown', () => {
+      this.game.canvas.removeEventListener('contextmenu', blockContextMenu);
       this.scale.off('resize', this.onResize, this);
       this.playbackRunner?.unbind();
       this.playbackRunner = null;
-      this.devPanel?.destroyPicker();
       this.stopEquipDestroySounds();
       this.rollRow?.stopDrag();
       this.rollMarquee?.stopTracking();
@@ -233,7 +224,7 @@ export class GameScene extends Scene {
 
     this.consumableTargeting = new GameConsumableTargetingController({
       scene: this,
-      getInstructionText: () => this.instructionText,
+      getInstructionText: () => this.controls.instruction,
       getRollSprites: () => this.rollRow.getRollSprites(),
       getPlayAreaSprites: () => this.playArea.getSprites(),
       restorePhaseUi: () => this.restorePhaseUiAfterTargeting(),
@@ -346,7 +337,6 @@ export class GameScene extends Scene {
 
     this.devPanel = new GameSceneDevPanel({
       scene: this,
-      getSidebarW: () => this.sidebarW,
       onDevWin: () => this.onDevWinRound(),
       onDevBgCycle: (delta) => this.cycleDevBackground(delta),
       getDevBgIndex: () => this.getDevBgPreviewIndex(),
@@ -402,22 +392,9 @@ export class GameScene extends Scene {
     applyCoverBackgroundImage(this.bgImage, getContentBackgroundRegion(metrics));
   }
 
-  private captureBackgroundImage(bgKey: string | null): void {
-    this.bgImage = null;
-    if (!bgKey) return;
-    for (const child of this.children.list) {
-      if (child instanceof Phaser.GameObjects.Image && child.texture.key === bgKey) {
-        this.bgImage = child;
-        return;
-      }
-    }
-  }
-
   private finishBuildLayout(isRelayout: boolean, bgKey: string | null): void {
-    const { height } = this.scale;
-
-    const layout = createLayout(this, { bgKey, felt: false, bgRegion: 'content' });
-    this.captureBackgroundImage(bgKey);
+    const layout = createLayout(this, { bgKey, bgRegion: 'content' });
+    this.bgImage = layout.background;
     this.sidebar = layout.sidebar;
     this.equipBar = layout.equipBar;
     this.consumableBar = layout.consumableBar;
@@ -425,7 +402,6 @@ export class GameScene extends Scene {
     this.consumableBar.setTargetingStateProvider(() => this.consumableBarBridge.getTargetingState());
     this.dicePouch = layout.dicePouch;
     this.tagStack = layout.tagStack;
-    this.sidebarW = layout.sidebarW;
     this.contentCX = layout.contentCX;
     this.contentW = layout.contentW;
 
@@ -453,17 +429,17 @@ export class GameScene extends Scene {
         this.pendingNewDiceIds.push(...dieIds);
       },
       onScoreComplete: () => {
-        this.instructionText.setText('');
+        this.controls.instruction.setText('');
         this.sidebar.clearHandDisplay();
         this.time.delayedCall(600, () => this.onContinue());
       },
       onScoreAnimStart: (animEventCount) => {
-        this.skipAnimBtn.setEnabled(true);
-        this.skipAnimBtn.setVisible(animEventCount > UI.SCORE_ANIM_SKIP_BUTTON_MIN_EVENTS);
+        this.controls.skip.setEnabled(true);
+        this.controls.skip.setVisible(animEventCount > UI.SCORE_ANIM_SKIP_BUTTON_MIN_EVENTS);
       },
       onScoreAnimEnd: () => {
         this.scoreAnimSkip = null;
-        this.skipAnimBtn.setVisible(false);
+        this.controls.skip.setVisible(false);
       },
       registerScoreAnimSkip: (skip) => {
         this.scoreAnimSkip = skip;
@@ -484,7 +460,9 @@ export class GameScene extends Scene {
       this.consumableBarBridge.cancel(() => this.consumableTargeting.cancel());
     });
 
-    const hud = computeGameHudLayout(this.scale.width, height, this.contentCX, this.contentW);
+    const hud = computeGameHudLayout(layout);
+    this.diceScale = hud.diceScale;
+    addTrailSky(this, layout, hud);
     this.rollRowY = hud.rollY;
     this.scoreRowY = hud.scoreY;
     this.hudBottomReserve = hud.bottomReserve;
@@ -493,93 +471,15 @@ export class GameScene extends Scene {
     this.diceRowBackdropController.rebuild(this);
     this.diceSelectionDotsController.rebuild(this);
 
-    const { btnY, btnCenterX, instructionY } = hud;
-    const playAreaW = this.contentW;
-    const bossWarningY = height * UI.GAME_BOSS_WARNING_Y_RATIO;
-
-    // Instruction text
-    this.instructionText = this.add
-      .text(this.contentCX, instructionY, '', {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '16px',
-        color: TEXT_COLORS.SECONDARY,
-        align: 'center',
-      })
-      .setOrigin(0.5)
-      .setDepth(50);
-
-    this.bossWarningText = this.add
-      .text(this.contentCX, bossWarningY, '', {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '20px',
-        color: TEXT_COLORS.ERROR_RED,
-        align: 'center',
-        fontStyle: 'bold',
-        wordWrap: { width: Math.max(200, playAreaW * 0.85) },
-      })
-      .setOrigin(0.5)
-      .setDepth(55)
-      .setVisible(false);
-
     this.devPanel.build();
-
-    // Create buttons (all hidden initially)
-    this.readyBtn = new Button(this, btnCenterX, btnY, 'Roll Selected', {
-      variant: 'secondary',
-      width: 200,
-      height: 40,
-    }).onClick(() => this.onReadyToRoll());
-    this.rollBtn = new Button(this, btnCenterX, btnY, 'Roll!', {
-      variant: 'secondary',
-      width: 160,
-      height: 40,
-    }).onClick(() => this.onRoll());
-    this.scoreBtn = new Button(this, hud.scoreBtnX, btnY, 'Score Hand', {
-      variant: 'secondary',
-      width: hud.scoreBtnW,
-      height: 40,
-    }).onClick(() => this.onScore());
-    this.rerollBtn = new Button(this, hud.rerollBtnX, btnY, 'Reroll All', {
-      variant: 'secondary',
-      width: hud.rerollBtnW,
-      height: 40,
-    }).onClick(() => this.onReroll());
-    const btnGap = hud.showInstruction ? UI.GAME_HUD_BTN_GAP : UI.GAME_HUD_BTN_GAP_PORTRAIT;
-    const skipAnimBtnW = hud.scoreBtnW + hud.sortBtnW + hud.rerollBtnW + 2 * btnGap;
-    this.skipAnimBtn = new Button(this, btnCenterX, btnY, 'Skip Animation', {
-      variant: 'secondary',
-      width: skipAnimBtnW,
-      height: 40,
-    }).onClick(() => this.onSkipScoreAnimation());
-    this.continueBtn = new Button(this, btnCenterX, btnY, 'Continue', {
-      variant: 'primary',
-      width: 160,
-      height: 40,
-    }).onClick(() => this.onContinue());
-
-    this.sortBtn = new Button(this, hud.sortBtnX, btnY, '', { variant: 'secondary', width: hud.sortBtnW, height: 40 })
-      .setIcon('icon_sort', 20)
-      .onClick(() => this.onSortDice());
-    if (!hud.showInstruction) {
-      this.scoreBtn.setLabelFontSize(15);
-      this.rerollBtn.setLabelFontSize(15);
-      this.skipAnimBtn.setLabelFontSize(15);
-    }
-
-    const hudDepth = 50;
-    for (const btn of [
-      this.readyBtn,
-      this.rollBtn,
-      this.scoreBtn,
-      this.rerollBtn,
-      this.skipAnimBtn,
-      this.continueBtn,
-      this.sortBtn,
-    ]) {
-      btn.setDepth(hudDepth);
-    }
-
-    this.hideAllButtons();
+    this.loadedDie = new LoadedDieControl(this, layout, hud);
+    this.controls = buildPlayControls(this, layout, hud, {
+      roll: () => this.onReadyToRoll(),
+      score: () => this.onScore(),
+      reroll: () => this.onReroll(),
+      sort: () => this.rollRow.sortAndReposition(),
+      skip: () => this.onSkipScoreAnimation(),
+    });
 
     if (!isRelayout) {
       this.enqueueGameplayTutorials();
@@ -593,7 +493,7 @@ export class GameScene extends Scene {
 
     if (!isRelayout) {
       this.flashLeasedBadgeReminders();
-      if (layout.layoutMode === 'topbar' && shouldPromptRoundModifications()) {
+      if (!this.sidebar.hasRoomForEffects && shouldPromptRoundModifications()) {
         const { modalRegion } = layout;
         new RoundModificationsModal(this, modalRegion.x, modalRegion.w, modalRegion.h, modalRegion.y);
       }
@@ -674,11 +574,11 @@ export class GameScene extends Scene {
   }
 
   private getDiceSpacing(diceCount: number): number {
-    return computeDiceSpacing(diceCount, this.contentW);
+    return computeDiceSpacing(diceCount, this.contentW, this.diceScale);
   }
 
   private getDiceScale(): number {
-    return computeDiceDisplayScale(this.contentW);
+    return this.diceScale;
   }
 
   private notifyDiceRowLayoutChange(): void {
@@ -714,7 +614,7 @@ export class GameScene extends Scene {
       consumableBar: this.consumableBar,
       dicePouch: this.dicePouch,
       tagStack: this.tagStack,
-    } as LayoutResult);
+    });
 
     this.children.removeAll(true);
   }
@@ -733,7 +633,7 @@ export class GameScene extends Scene {
     options: { autoRoll?: boolean } = {},
   ): void {
     this.clearSprites();
-    this.hideAllButtons();
+    this.controls.hide();
     gameFacade.round.clearHandPreviewOverlay();
     this.enterDrawPhaseLayout(animateFromPouch, carryoverPositions, options);
   }
@@ -812,12 +712,12 @@ export class GameScene extends Scene {
     }
 
     // Show roll button
-    this.readyBtn.setVisible(true);
+    this.controls.roll.setVisible(true);
     this.updateDrawButtons();
     this.refreshConsumableUseTabs();
 
     const spent = selectSpentDice(getRunState()).length;
-    this.instructionText.setText(`Roll ${hand.length} drawn dice (${spent} spent)`);
+    this.controls.instruction.setText(this.showRollInstruction ? `${hand.length} dice drawn   •   ${spent} spent` : '');
 
     this.updateHUD();
 
@@ -845,7 +745,7 @@ export class GameScene extends Scene {
     this.playArea.setPrePickInteractive(false);
     this.selectedDiceIds.clear();
     this.rerollLockedDiceIds.clear();
-    this.hideAllButtons();
+    this.controls.hide();
 
     // Create sprites for rolled dice
     const rolled = selectRolledDice();
@@ -859,12 +759,12 @@ export class GameScene extends Scene {
       this.rollRow.setupInteraction();
       this.rollMarquee.setup();
 
-      this.rerollBtn.setVisible(true);
-      this.scoreBtn.setVisible(true);
-      this.showSortButton();
+      this.controls.reroll.setVisible(true);
+      this.controls.score.setVisible(true);
+      this.controls.sort.setVisible(true);
       this.updateRollButtons();
 
-      this.instructionText.setText(this.getRollPhaseInstruction());
+      this.controls.instruction.setText(this.getRollPhaseInstruction());
       this.applyBossRollDiceState();
       this.refreshConsumableUseTabs();
       this.enqueueGameplayTutorials();
@@ -1003,7 +903,7 @@ export class GameScene extends Scene {
   private enterRollPhaseLayout(): void {
     this.clearSprites();
     this.hydrateRollPhaseDiceSelectionFromStore();
-    this.hideAllButtons();
+    this.controls.hide();
 
     const rolled = selectRolledDice();
     this.rollRow.createRollRow(rolled, this.rollRowY);
@@ -1012,13 +912,13 @@ export class GameScene extends Scene {
     this.syncRollDieVisuals();
     this.syncRollDiceSelection();
 
-    this.rerollBtn.setVisible(true);
-    this.scoreBtn.setVisible(true);
-    this.showSortButton();
+    this.controls.reroll.setVisible(true);
+    this.controls.score.setVisible(true);
+    this.controls.sort.setVisible(true);
     this.rollRow.sortAndReposition();
     this.updateRollButtons();
 
-    this.instructionText.setText(this.getRollPhaseInstruction());
+    this.controls.instruction.setText(this.getRollPhaseInstruction());
     this.applyBossRollDiceState();
     this.refreshConsumableUseTabs();
     this.updateHUD();
@@ -1026,7 +926,8 @@ export class GameScene extends Scene {
   }
 
   private enterScorePhase(result: ScoreResult): void {
-    this.hideAllButtons();
+    this.controls.hide();
+    this.controls.instruction.setText('');
 
     const totalMiles = selectRoundTotalMiles();
     const roundScoreBefore = totalMiles ? totalMiles.minus(result.miles) : D(0);
@@ -1047,10 +948,6 @@ export class GameScene extends Scene {
     if (success) {
       this.enterRollPhase();
     }
-  }
-
-  private onRoll(): void {
-    // Not used in current flow — roll happens on selectForRoll
   }
 
   private onReroll(): void {
@@ -1123,7 +1020,7 @@ export class GameScene extends Scene {
   private onDevWinRound(): void {
     if (!isDevMode() || this.animating) return;
 
-    this.hideAllButtons();
+    this.controls.hide();
     this.clearSprites();
     gameFacade.round.forceWinRound();
     this.sidebar.syncRoundScoreFromStore();
@@ -1211,28 +1108,17 @@ export class GameScene extends Scene {
     this.diceSelectionDotsController?.reset();
   }
 
-  private hideAllButtons(): void {
-    this.readyBtn.setVisible(false);
-    this.rollBtn.setVisible(false);
-    this.rerollBtn.setVisible(false);
-    this.scoreBtn.setVisible(false);
-    this.skipAnimBtn.setVisible(false);
-    this.continueBtn.setVisible(false);
-    this.sortBtn.setVisible(false);
-    this.bossWarningText.setVisible(false);
-  }
-
   private onSkipScoreAnimation(): void {
     if (!this.scoreAnimSkip) return;
-    this.skipAnimBtn.setEnabled(false);
-    this.skipAnimBtn.setVisible(false);
+    this.controls.skip.setEnabled(false);
+    this.controls.skip.setVisible(false);
     this.scoreAnimSkip();
   }
 
   private updateDrawButtons(): void {
     const drawCount = selectHandDice().length;
-    this.readyBtn.setText(drawCount > 0 ? `Roll ${drawCount} Dice` : 'No Dice To Roll');
-    this.readyBtn.setEnabled(drawCount > 0);
+    this.controls.roll.setText(drawCount > 0 ? `Roll ${drawCount} Dice` : 'No Dice To Roll');
+    this.controls.roll.setEnabled(drawCount > 0);
   }
 
   private getRerollButtonText(
@@ -1260,25 +1146,22 @@ export class GameScene extends Scene {
     const hasRerolls = remaining > 0;
     const canUseReroll = gameFacade.round.canUseReroll();
 
-    this.rerollBtn.setEnabled(rerollCount > 0 && canUseReroll);
-    this.rerollBtn.setText(this.getRerollButtonText(hasRerolls, canUseReroll, rerollCount, totalCount));
-    this.rerollBtn.setCornerBadge(hasRerolls && canUseReroll ? remaining : null);
+    this.controls.reroll.setEnabled(rerollCount > 0 && canUseReroll);
+    this.controls.reroll.setText(this.getRerollButtonText(hasRerolls, canUseReroll, rerollCount, totalCount));
 
-    this.scoreBtn.setEnabled(selectedCount > 0);
-    const daysRemaining = selectRoundConfig().maxDays - selectRoundDay() + 1;
-    this.scoreBtn.setText(this.getScoreButtonText(selectedCount));
-    this.scoreBtn.setCornerBadge(daysRemaining, COLORS.MILES_BG);
+    this.controls.score.setEnabled(selectedCount > 0);
+    this.controls.score.setText(this.getScoreButtonText(selectedCount));
 
     const selectedIds = this.rollSprites.filter((s) => this.selectedDiceIds.has(s.dieData.id)).map((s) => s.dieData.id);
     const bossWarning = selectedCount > 0 ? gameFacade.round.getBossScoreWarning(selectedIds) : null;
     const overScoreLimit = selectedCount > selectRoundConfig().scoreSize;
     if (bossWarning) {
-      this.bossWarningText.setText(bossWarning);
-      this.bossWarningText.setVisible(true);
+      this.controls.warning.setText(bossWarning);
+      this.controls.warning.setVisible(true);
     } else {
-      this.bossWarningText.setVisible(false);
+      this.controls.warning.setVisible(false);
     }
-    this.scoreBtn.setVariant(bossWarning || overScoreLimit ? 'danger' : 'secondary');
+    this.controls.score.setVariant(bossWarning || overScoreLimit ? 'danger' : 'primary');
 
     const selectedDice = selectRolledDice().filter((d) => this.selectedDiceIds.has(d.id));
     gameFacade.round.updateHandPreviewOverlay(selectedDice);
@@ -1303,17 +1186,13 @@ export class GameScene extends Scene {
     gameFacade.round.setHandDice(this.playArea.getSprites().map((s) => s.dieData));
   }
 
-  private onSortDice(): void {
-    this.rollRow.sortAndReposition();
-  }
-
-  private showSortButton(): void {
-    this.sortBtn.setVisible(true);
-  }
-
   private getRollPhaseInstruction(): string {
     if (!this.showRollInstruction) return '';
-    return 'Left-click to select · Right-click to lock · Drag to apply to multiple dice';
+    const limit = selectRoundConfig().scoreSize;
+    if (this.sidebar.getLayoutMode() === 'topbar' || this.sys.game.device.input.touch) {
+      return `Tap up to ${limit} dice  •  Hold to lock  •  Drag to reorder`;
+    }
+    return `Select up to ${limit} dice   •   Right-click to lock   •   Drag to reorder`;
   }
 
   private getSidebarOverlayTitle(phase: PhaseState | null, bossName: string | undefined): string {
@@ -1333,6 +1212,7 @@ export class GameScene extends Scene {
     });
     this.equipBar.setHintRound(getRoundHintContext());
     this.devPanel.update();
+    this.loadedDie.refresh();
   }
 
   // ─── Pre-roll hand (SELECT phase) ───
@@ -1473,7 +1353,7 @@ export class GameScene extends Scene {
     const visibleDieIds = this.getVisibleDieIds();
     const inRoll = phase === 'ROLL';
     const scoreableDieIds = inRoll ? selectRolledDice().map((d) => d.id) : [];
-    const isScoreActionVisible = inRoll && this.scoreBtn.visible;
+    const isScoreActionVisible = inRoll && this.controls.score.visible;
 
     if (inRoll) {
       return {
@@ -1685,14 +1565,14 @@ export class GameScene extends Scene {
   private restorePhaseUiAfterTargeting(): void {
     const phase = selectRoundPhase();
     if (phase === 'ROLL') {
-      this.rerollBtn.setVisible(true);
-      this.scoreBtn.setVisible(true);
-      this.showSortButton();
+      this.controls.reroll.setVisible(true);
+      this.controls.score.setVisible(true);
+      this.controls.sort.setVisible(true);
       this.updateRollButtons();
     } else if (phase === 'SELECT') {
       this.playArea.setTargetingInteractive(false);
       this.playArea.setPrePickInteractive(true);
-      this.readyBtn.setVisible(true);
+      this.controls.roll.setVisible(true);
       this.updateDrawButtons();
     }
     this.refreshConsumableUseTabs();

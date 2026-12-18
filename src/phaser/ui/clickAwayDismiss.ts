@@ -16,7 +16,11 @@ export function hitIncludesObjectOrChild(
   if (!target) return false;
   if (hitObjects.includes(target)) return true;
   for (const go of hitObjects) {
-    if (go.parentContainer === target) return true;
+    let parent = go.parentContainer;
+    while (parent) {
+      if (parent === target) return true;
+      parent = parent.parentContainer;
+    }
   }
   return false;
 }

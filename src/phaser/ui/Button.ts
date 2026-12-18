@@ -3,7 +3,7 @@
 
 import * as Phaser from 'phaser';
 import { GameObjects, Scene } from 'phaser';
-import { ANIM, COLORS, FONTS, UI } from '../../game/Constants';
+import { ANIM, COLORS, FONTS, TRAIL, UI } from '../../game/Constants';
 import {
   computeWiggleHoverRotation,
   computeWiggleHoverScale,
@@ -21,6 +21,7 @@ import {
   type ButtonOptions,
   type ButtonVariant,
 } from './buttonTheme';
+import { cutRect, plank, trailIcon, type TrailIcon } from './trailArt';
 import { getPointerDragDistance } from './pointerDragTrack';
 import { createCornerBadge, CORNER_COUNT_BADGE_LAYOUT, layoutCornerBadge } from './CornerBadge';
 import {
@@ -47,6 +48,8 @@ export class Button extends GameObjects.Container {
   private cornerBadge: GameObjects.Container | null = null;
   private cornerBadgeBg: GameObjects.Graphics | null = null;
   private cornerBadgeLabel: GameObjects.Text | null = null;
+  private readonly trail: boolean;
+  private trailIconSize = 0;
   private _enabled = true;
   private _width: number;
   private _height: number;
@@ -76,6 +79,7 @@ export class Button extends GameObjects.Container {
     const legacyWidth = typeof optionsOrWidth === 'number' ? optionsOrWidth : undefined;
     const dims = resolveButtonDimensions(opts, legacyWidth, legacyHeight);
 
+    this.trail = opts?.trail ?? false;
     this._width = dims.width;
     this._height = dims.height;
     this._variant = dims.variant;
@@ -86,7 +90,10 @@ export class Button extends GameObjects.Container {
     this.faceImage = scene.add.image(0, 0, '__MISSING').setOrigin(0.5);
     this.label = scene.add
       .text(0, 0, text, {
-        fontFamily: FONTS.TITLE,
+        fontFamily:
+          this.trail && dims.height >= UI.RUN.TOUCH && dims.width > UI.RUN.TOUCH ? FONTS.WESTERN : FONTS.TITLE,
+        resolution: this.trail ? 2 : 1,
+        shadow: this.trail ? { offsetY: 2, color: TRAIL.DARK, fill: true } : undefined,
         fontSize: `${dims.fontSize}px`,
         color: buttonLabelColor(this._variant, false),
         align: 'center',
@@ -124,6 +131,7 @@ export class Button extends GameObjects.Container {
   }
 
   setEnabled(enabled: boolean): this {
+    if (this._enabled === enabled) return this;
     this._enabled = enabled;
     if (!enabled) {
       this._hovered = false;
@@ -140,12 +148,51 @@ export class Button extends GameObjects.Container {
 
   setText(text: string): this {
     this.label.setText(text);
+    this.layoutSign();
+    return this;
+  }
+
+  /** Long choices use the body face so prices and consequences can wrap. */
+  setWrappedCaption(size: number): this {
+    this.label
+      .setFontFamily(FONTS.TITLE)
+      .setFontSize(size)
+      .setWordWrapWidth(this._width - UI.RUN.OUTER_PAD * 2);
+    this.layoutSign();
     return this;
   }
 
   setLabelFontSize(size: number | string): this {
     this.label.setFontSize(size);
+    this.layoutSign();
     return this;
+  }
+
+  setTrailIcon(name: TrailIcon, size: number = UI.RUN.ICON): this {
+    this.icon?.destroy();
+    this.trailIconSize = size;
+    this.icon = trailIcon(this.ownerScene, name, 0, 0, size);
+    this.faceContainer.add(this.icon);
+    this.layoutSign();
+    this.syncRotationSmoothing();
+    return this;
+  }
+
+  private layoutSign(): void {
+    if (!this.trail) return;
+    const y = -UI.RUN.PLANK_DEPTH / 2;
+    const hasText = this.label.text.length > 0;
+    const gap = UI.RUN.MOBILE_GAP;
+    const iconW = hasText && this.trailIconSize ? this.trailIconSize + gap : 0;
+    const pad = this._width >= 116 ? UI.RUN.OUTER_PAD : gap;
+    const maxText = this._width - pad * 2 - iconW;
+    const scale = Math.min(
+      1,
+      maxText / Math.max(this.label.width, 1),
+      (this._height - gap) / Math.max(this.label.height, 1),
+    );
+    this.label.setScale(scale).setPosition(iconW / 2, y);
+    if (this.trailIconSize) this.icon?.setPosition(hasText ? -(this.label.displayWidth + gap) / 2 : 0, y);
   }
 
   setIcon(textureKey: string, size = 20): this {
@@ -190,6 +237,7 @@ export class Button extends GameObjects.Container {
   destroy(fromScene?: boolean): void {
     this.stopInteractionTween();
     this.stopPunchTween();
+    this.ownerScene.input?.off('pointerup', this.handlePointerRelease, this);
     removeTextureIfExists(this.ownerScene, this.faceTextureKey);
     this.faceBakeGfx.destroy();
     super.destroy(fromScene);
@@ -421,7 +469,30 @@ export class Button extends GameObjects.Container {
     this.faceImage.setDisplaySize(this._width, this._height);
   }
 
+  private redrawSign(): void {
+    const paint = TRAIL.BUTTON[this._enabled ? this._variant : 'disabled'];
+    const scale = UI.BTN_FACE_TEXTURE_SCALE;
+    const w = this._width;
+    const h = this._height;
+    this.depthLayer.clear().fillStyle(TRAIL.SHADE, 0.68);
+    cutRect(this.depthLayer, -w / 2, -h / 2 + UI.RUN.PLANK_DEPTH, w, h, 7);
+    this.faceBakeGfx.clear();
+    plank(this.faceBakeGfx, 0, 0, w * scale, h * scale, paint, scale);
+    bakeGraphicsToLinearTexture(
+      this.ownerScene,
+      this.faceBakeGfx,
+      this.faceTextureKey,
+      Math.ceil(w * scale),
+      Math.ceil(h * scale),
+    );
+    this.faceImage.setTexture(this.faceTextureKey).setDisplaySize(w, h);
+    this.label.setColor(paint.text);
+    this.icon?.setAlpha(this._enabled ? 1 : 0.6);
+    this.layoutSign();
+  }
+
   private redraw(): void {
+    if (this.trail) return this.redrawSign();
     const theme = getButtonVariantTheme(this._variant);
     const faceColor = this._enabled ? theme.face : theme.disabledFace;
     const halfW = this._width / 2;

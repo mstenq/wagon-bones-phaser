@@ -2,11 +2,10 @@
 
 import * as Phaser from 'phaser';
 import type { Scene } from 'phaser';
-import { UI } from '../../../game/Constants';
 import type { Die } from '../../../game/types';
 import { DiceSprite } from '../../ui/DiceSprite';
 import { PlayAreaDiceDragReorder } from '../../ui/playAreaDiceDragReorder';
-import { getArcOffset, getRowXPositions } from './diceRowGeometry';
+import { diceLift, getArcOffset, getRowXPositions } from './diceRowGeometry';
 import { tweenDieRowSpriteLayout } from './diceRowElasticTween';
 
 export type PlayAreaDiceControllerDeps = {
@@ -199,7 +198,7 @@ export class PlayAreaDiceController {
   private getDieY(index: number, sprite: DiceSprite): number {
     const scale = this.deps.getDiceScale();
     const arc = getArcOffset(index, this.sprites.length, scale);
-    const lift = this.isDieHighlighted(sprite) ? UI.DICE_LOCKED_LIFT_Y : 0;
+    const lift = this.isDieHighlighted(sprite) ? diceLift(scale) : 0;
     return this.rowY + arc.y - lift;
   }
 

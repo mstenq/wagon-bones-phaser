@@ -3,11 +3,11 @@
 
 import * as Phaser from 'phaser';
 import { GameObjects, Scene } from 'phaser';
-import { COLORS, TEXT_COLORS, FONTS } from '../../game/Constants';
+import { TRAIL, UI, FONTS } from '../../game/Constants';
 
-const SLIDER_TRACK_H = 8;
-const SLIDER_HANDLE_R = 10;
-const SLIDER_HIT_H = 36;
+const SLIDER_TRACK_H = UI.CABINET.SLIDER_H;
+const SLIDER_HANDLE_R = UI.CABINET.THUMB;
+const SLIDER_HIT_H = UI.RUN.TOUCH;
 
 export class SliderControl extends GameObjects.Container {
   private track: GameObjects.Graphics;
@@ -31,10 +31,11 @@ export class SliderControl extends GameObjects.Container {
     this.fill = scene.add.graphics();
     this.handle = scene.add.graphics();
     this.hitZone = scene.add.zone(trackWidth / 2, 0, trackWidth, SLIDER_HIT_H);
-    this.valueLabel = scene.add.text(trackWidth + 12, 0, '100%', {
+    this.valueLabel = scene.add.text(trackWidth + UI.FRONTIER.GUTTER, 0, '100%', {
       fontFamily: FONTS.PRIMARY,
       fontSize: '14px',
-      color: TEXT_COLORS.MUTED,
+      color: TRAIL.GOLD,
+      resolution: 2,
     });
     this.valueLabel.setOrigin(0, 0.5);
 
@@ -48,6 +49,7 @@ export class SliderControl extends GameObjects.Container {
     this.hitZone.setInteractive({ useHandCursor: true });
     this.hitZone.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       if (!this._enabled) return;
+      pointer.event?.stopPropagation();
       this.dragging = true;
       this.setValueFromPointer(pointer);
     });
@@ -62,9 +64,11 @@ export class SliderControl extends GameObjects.Container {
 
     scene.input.on('pointermove', this.onPointerMove);
     scene.input.on('pointerup', this.onPointerUp);
+    scene.input.on('pointerupoutside', this.onPointerUp);
     this.once('destroy', () => {
       scene.input.off('pointermove', this.onPointerMove);
       scene.input.off('pointerup', this.onPointerUp);
+      scene.input.off('pointerupoutside', this.onPointerUp);
     });
 
     this.redraw();
@@ -107,21 +111,22 @@ export class SliderControl extends GameObjects.Container {
     const handleX = this._value * this.trackWidth;
 
     this.track.clear();
-    this.track.fillStyle(COLORS.BTN_DISABLED, 1);
+    this.track.fillStyle(TRAIL.INK, 1);
     this.track.fillRoundedRect(0, -SLIDER_TRACK_H / 2, this.trackWidth, SLIDER_TRACK_H, 4);
 
     this.fill.clear();
     if (this._value > 0) {
-      this.fill.fillStyle(COLORS.SCORE_GREEN, 1);
+      this.fill.fillStyle(TRAIL.BUY, 1);
       this.fill.fillRoundedRect(0, -SLIDER_TRACK_H / 2, this._value * this.trackWidth, SLIDER_TRACK_H, 4);
     }
 
     this.handle.clear();
-    this.handle.fillStyle(this._enabled ? COLORS.BTN_HOVER : COLORS.BTN_DISABLED, 1);
+    this.handle.fillStyle(this._enabled ? TRAIL.BRASS : TRAIL.INK, 1);
     this.handle.fillCircle(handleX, 0, SLIDER_HANDLE_R);
-    this.handle.lineStyle(1, 0x888888, 0.6);
+    this.handle.lineStyle(1, TRAIL.LIGHT, 0.85);
     this.handle.strokeCircle(handleX, 0, SLIDER_HANDLE_R);
 
+    this.handle.fillStyle(TRAIL.PAPER, 0.8).fillCircle(handleX - 2, -3, 3);
     this.valueLabel.setText(`${Math.round(this._value * 100)}%`);
   }
 }

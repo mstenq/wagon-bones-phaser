@@ -1,11 +1,10 @@
 // ─── Score-phase dice row layout tweens ───
 
 import type { Scene } from 'phaser';
-import { UI } from '../../../game/Constants';
 import { getScoreAnimTimings } from '../../../game/ScoreAnimTimings';
 import type { ScoreResult } from '../../../game/types';
 import type { DiceSprite } from '../../ui/DiceSprite';
-import { getArcOffset, getRowXPositions } from './diceRowGeometry';
+import { getArcOffset, getRowXPositions, scoreFillerDrop } from './diceRowGeometry';
 
 export type ScoreRowLayoutDeps = {
   scene: Scene;
@@ -79,7 +78,7 @@ export class ScoreRowLayout {
       this.deps.scene.tweens.add({
         targets: sprite,
         x: scorePositions[i],
-        y: isScoring ? scoreY : scoreY + UI.DICE_SCORE_FILLER_DROP_Y,
+        y: isScoring ? scoreY : scoreY + scoreFillerDrop(scoreY, rollY, scale),
         rotation: 0,
         duration: layoutDuration,
         ease: 'Power2',

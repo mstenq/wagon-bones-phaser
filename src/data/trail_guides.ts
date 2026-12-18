@@ -3,6 +3,7 @@
 // Each guide upgrades a hand type's miles and mult per level.
 
 import { HandType } from '../game/types';
+import { getHandByType } from './hands';
 import type { ItemDisplayContext, RoundHintContext } from '../game/displayContextTypes';
 import type { HintSegment } from './items';
 
@@ -132,8 +133,19 @@ const trailGuidesBase: TrailGuideDef[] = [
 const trailGuides: TrailGuideDef[] = trailGuidesBase.map((guide) => ({
   ...guide,
   display: (_round, player) => {
-    const level = player.getHandStats(guide.handType).level;
-    return [[segment(`${guide.description}`, 'text')], [segment(`Current level: ${level}`, 'active')]];
+    const { level, milesPerLevel, multPerLevel } = player.getHandStats(guide.handType);
+    const hand = getHandByType(guide.handType)!;
+    return [
+      [
+        segment(hand.name, 'condition'),
+        segment('gains'),
+        segment(`+${milesPerLevel} miles`, 'miles'),
+        segment('and'),
+        segment(`+${multPerLevel}`, 'mult'),
+        segment('mult.'),
+      ],
+      [segment(`Current level: ${level}`, 'active')],
+    ];
   },
 }));
 

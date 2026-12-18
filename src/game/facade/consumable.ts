@@ -44,6 +44,7 @@ export type {
 
 export {
   canBuyAndUseConsumableInShop,
+  hasRoomForCreatedEquipment,
   canUseConsumable,
   canUseConsumableInShop,
 } from '../consumables/consumableUseContext';

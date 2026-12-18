@@ -82,6 +82,21 @@ describe('packCardUseDispatcher inventory checks', () => {
     expect(result.status).toBe('blocked');
   });
 
+  test('Ingenuity in a supply pack cannot consume a pick when equipment is full', () => {
+    const { run } = setupGame({ equipment: [item('horseshoe'), item('dynamite')], maxEquipmentSlots: 2 });
+    const card = supplyCardsData.find((c) => c.id === 'ingenuity')!;
+    const offer: PackItem = {
+      id: card.id,
+      name: card.name,
+      description: card.description,
+      category: 'supply',
+      supplyCardId: card.id,
+      instantEffect: card.instantEffect,
+    };
+    expect(canAcquirePackCardItem(offer)).toBe(false);
+    expect(resolvePackCardUse(offer, { equipmentCountBefore: run.equipment.length }).status).toBe('blocked');
+  });
+
   test('resolvePackCardUse blocks CREATE_EQUIPMENT when inventory is full', () => {
     const { player } = setupGame({ maxEquipmentSlots: 2 });
     player.equipment = [item('horseshoe'), item('dynamite')];

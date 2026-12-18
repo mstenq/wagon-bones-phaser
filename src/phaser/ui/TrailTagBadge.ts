@@ -1,22 +1,12 @@
 // ─── TrailTagBadge ───
-// Shared dual-tone trail tag badge background + atlas icon helpers.
+// Brass-edged trail tags shared by the map, inventory and reward animation.
 
 import type { Scene } from 'phaser';
+import { TRAIL } from '../../game/Constants';
+import { cutRect } from './trailArt';
 import type { TagCategory } from '../../game/types';
 
 export const TRAIL_TAGS_ATLAS_KEY = 'trail_tags';
-
-export const TRAIL_TAG_CATEGORY_COLORS: Record<TagCategory, number> = {
-  shop: 0x4488ff,
-  shop_aura: 0xaa44ff,
-  boss: 0xff4444,
-  immediate_pack: 0x44aa44,
-  immediate_money: 0xffd700,
-  immediate_equipment: 0x8b7355,
-  immediate_upgrade: 0xff8800,
-  next_round: 0x44cccc,
-  meta: 0xff66cc,
-};
 
 const ICON_SCALE = 0.78;
 
@@ -36,17 +26,17 @@ export function drawTrailTagBadgeBackground(
   category: TagCategory,
   opts?: { hover?: boolean },
 ): void {
-  const color = TRAIL_TAG_CATEGORY_COLORS[category] ?? 0x888888;
   const radius = trailTagBadgeRadius(size);
-  const hover = opts?.hover ?? false;
-
-  g.clear();
-  g.fillStyle(color, 1);
-  g.fillRoundedRect(x, y, size, size, radius);
-  g.lineStyle(hover ? 2 : 2, 0xffffff, hover ? 0.7 : 0.5);
-  g.strokeRoundedRect(x, y, size, size, radius);
-  g.fillStyle(0xffffff, 0.35);
-  g.fillRect(x, y, size / 2, size);
+  g.clear().fillStyle(TRAIL.SHADE);
+  cutRect(g, x, y + 2, size, size, radius);
+  g.fillStyle(opts?.hover ? TRAIL.PAPER : TRAIL.BRASS);
+  cutRect(g, x, y, size, size, radius);
+  g.fillStyle(TRAIL.SHADE);
+  cutRect(g, x + 1, y + 1, size - 2, size - 2, radius - 1);
+  g.fillStyle(TRAIL.TAG[category]);
+  cutRect(g, x + 2, y + 2, size - 4, size - 4, radius - 2);
+  g.fillStyle(TRAIL.PAPER, opts?.hover ? 0.75 : 0.48).fillRect(x + radius, y + 2, size - radius * 2, 2);
+  g.fillStyle(TRAIL.SHADE, 0.25).fillRect(x + radius, y + size - 4, size - radius * 2, 2);
 }
 
 export function addTrailTagBadgeIcon(

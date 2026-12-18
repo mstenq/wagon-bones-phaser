@@ -48,7 +48,8 @@ export class DiceSelectionDotsController {
       hasLiftedDice: selectedCount > 0,
     });
 
-    const dotY = bounds.y + bounds.height + UI.DICE_SELECTION_DOT_GAP_BELOW + UI.DICE_SELECTION_DOT_RADIUS;
+    const gap = this.deps.getDiceScale() < 1 ? UI.RUN.TRAY_TIGHT_MARKER_GAP : UI.RUN.TRAY_MARKER_GAP;
+    const dotY = bounds.y + bounds.height + gap;
 
     this.dots.sync({
       centerX: this.deps.getContentCenterX(),

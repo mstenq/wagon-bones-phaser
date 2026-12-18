@@ -8,15 +8,13 @@ import { EventBus, Events } from '../../game/EventBus';
 import { gameFacade } from '../../game/facade';
 import { getRunState } from '../../game/store';
 import { selectProfession, selectStoryVictoryOffered } from '../../game/store/selectors/runSelectors';
-import { COLORS, TEXT_COLORS, FONTS, GAMEPLAY } from '../../game/Constants';
-import { formatScore } from '../../game/formatScore';
+import { TRAIL, GAMEPLAY } from '../../game/Constants';
 import { milesFromSave } from '../../game/scoreMath';
-import { Button } from '../ui/Button';
+import { showPayout, type ReceiptRow } from './payoutReceipt';
 import { buildVictoryGameOverData } from './GameOver';
 import { recordEquipmentVictory, recordStoryVictory } from '../../game/UserStats';
 import { resolveEquipmentList } from '../../game/store/resolve';
 import { getSceneState, sceneActions } from '../../game/store/sceneStore';
-import type { LayoutResult } from '../ui/SceneLayout';
 import type { DecimalSource } from '../../game/decimal';
 import type { PayoutBreakdown, PayoutPresentationState } from '../../game/store/types';
 import { createRunSceneShell } from './runSceneShell';
@@ -63,142 +61,43 @@ export class PayoutScene extends Scene {
     const investmentBonus = payoutState.presentation.investmentBonus;
 
     this.scale.on('resize', this.onResize, this);
-    this.events.on('shutdown', () => this.scale.off('resize', this.onResize, this));
+    this.events.once('shutdown', () => this.scale.off('resize', this.onResize, this));
 
     const shell = createRunSceneShell(this, {
-      layout: { bgKey: null, felt: true, sidebarTitle: 'PAYOUT' },
+      layout: { vista: 6, sidebarTitle: 'PAYOUT' },
       consumableReturnScene: 'Payout',
     });
-    this.buildPayoutPanel(shell.layout, payout, data, investmentBonus);
+    const rows = this.buildPayoutRows(payout, data, investmentBonus);
+    showPayout(this, shell.layout, data, rows, payout.total + investmentBonus, () =>
+      this.collect(payout, data, investmentBonus),
+    );
 
     EventBus.emit(Events.SCENE_READY, this);
   }
 
-  private buildPayoutPanel(
-    layout: LayoutResult,
-    payout: PayoutBreakdown,
-    data: PayoutData,
-    investmentBonus: number,
-  ): void {
-    const { contentCX, contentTop, contentBottom, contentW } = layout;
-    const contentMidY = (contentTop + contentBottom) / 2;
+  private collect(payout: PayoutBreakdown, data: PayoutData, investmentBonus: number) {
+    const journeyDone = gameFacade.meta.collectPayout(payout.total, investmentBonus);
 
-    const roundLabel = data.round === GAMEPLAY.ROUNDS_PER_LEG ? 'Boss Defeated!' : 'Round Complete!';
-    this.add
-      .text(contentCX, contentTop + 36, roundLabel, {
-        fontFamily: FONTS.HEADING,
-        fontSize: '42px',
-        color: TEXT_COLORS.WIN,
-        stroke: '#000000',
-        strokeThickness: 5,
-        align: 'center',
-      })
-      .setOrigin(0.5)
-      .setDepth(20);
+    sceneActions.clearPayout();
 
-    this.add
-      .text(contentCX, contentTop + 88, `Leg ${data.leg} — Round ${data.round}/${GAMEPLAY.ROUNDS_PER_LEG}`, {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '18px',
-        color: TEXT_COLORS.SECONDARY,
-        align: 'center',
-      })
-      .setOrigin(0.5)
-      .setDepth(20);
-
-    this.add
-      .text(contentCX, contentTop + 118, `${formatScore(data.totalMiles)} / ${formatScore(data.targetMiles)} miles`, {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '22px',
-        color: TEXT_COLORS.SCORE_GREEN,
-        align: 'center',
-      })
-      .setOrigin(0.5)
-      .setDepth(20);
-
-    const panelW = Math.min(420, contentW - 48);
-    const rowH = 40;
-    const rows = this.buildPayoutRows(payout, data, investmentBonus);
-    const panelH = rows.length * rowH + 60;
-    const panelX = contentCX - panelW / 2;
-    const panelY = contentMidY - panelH / 2 + 20;
-
-    const panel = this.add.graphics().setDepth(10);
-    panel.fillStyle(COLORS.BG_PANEL, 0.95);
-    panel.fillRoundedRect(panelX, panelY, panelW, panelH, 12);
-    panel.lineStyle(2, COLORS.PANEL_BORDER, 0.8);
-    panel.strokeRoundedRect(panelX, panelY, panelW, panelH, 12);
-
-    this.add
-      .text(contentCX, panelY + 22, `Collect Earnings: $${payout.total + investmentBonus}`, {
-        fontFamily: FONTS.HEADING,
-        fontSize: '22px',
-        color: TEXT_COLORS.GOLD,
-        align: 'center',
-      })
-      .setOrigin(0.5)
-      .setDepth(20);
-
-    const divY = panelY + 42;
-    panel.lineStyle(1, COLORS.PANEL_BORDER, 0.5);
-    panel.lineBetween(panelX + 20, divY, panelX + panelW - 20, divY);
-
-    const rowStartY = divY + 16;
-    const leftX = panelX + 24;
-    const rightX = panelX + panelW - 24;
-
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      const y = rowStartY + i * rowH;
-
-      this.add
-        .text(leftX, y, row.label, {
-          fontFamily: FONTS.PRIMARY,
-          fontSize: '16px',
-          color: row.highlight ? TEXT_COLORS.GOLD : TEXT_COLORS.PRIMARY,
-        })
-        .setDepth(20);
-
-      this.add
-        .text(rightX, y, row.amount, {
-          fontFamily: FONTS.HEADING,
-          fontSize: '18px',
-          color: row.amountColor ?? TEXT_COLORS.MONEY,
-        })
-        .setOrigin(1, 0)
-        .setDepth(20);
+    if (journeyDone) {
+      const run = getRunState();
+      if (selectStoryVictoryOffered(run) && run.professionId) {
+        recordStoryVictory(run.professionId, run.difficulty);
+        const heldIds = resolveEquipmentList(run).map((e) => e.def.id);
+        recordEquipmentVictory(heldIds, run.difficulty);
+      }
     }
 
-    const btnY = Math.min(panelY + panelH + 30, contentBottom - 36);
-    new Button(this, contentCX, btnY, 'Collect & Continue', {
-      variant: 'primary',
-      size: 'xl',
-      width: 260,
-      height: 50,
-    }).onClick(() => {
-      const journeyDone = gameFacade.meta.collectPayout(payout.total, investmentBonus);
+    if (this.processImmediateTagFlowAfterPayout(journeyDone)) {
+      return;
+    }
 
-      sceneActions.clearPayout();
-
-      if (journeyDone) {
-        const run = getRunState();
-        if (selectStoryVictoryOffered(run) && run.professionId) {
-          recordStoryVictory(run.professionId, run.difficulty);
-          const heldIds = resolveEquipmentList(run).map((e) => e.def.id);
-          recordEquipmentVictory(heldIds, run.difficulty);
-        }
-      }
-
-      if (this.processImmediateTagFlowAfterPayout(journeyDone)) {
-        return;
-      }
-
-      if (journeyDone) {
-        this.scene.start('GameOver', buildVictoryGameOverData(data.totalMiles, data.targetMiles));
-      } else {
-        this.scene.start('TrailEvent', {});
-      }
-    });
+    if (journeyDone) {
+      this.scene.start('GameOver', buildVictoryGameOverData(data.totalMiles, data.targetMiles));
+    } else {
+      this.scene.start('TrailEvent', {});
+    }
   }
 
   private processImmediateTagFlowAfterPayout(journeyDone: boolean): boolean {
@@ -217,27 +116,19 @@ export class PayoutScene extends Scene {
     return false;
   }
 
-  private buildPayoutRows(
-    payout: PayoutBreakdown,
-    data: PayoutData,
-    investmentBonus = 0,
-  ): { label: string; amount: string; highlight?: boolean; amountColor?: string }[] {
-    const rows: { label: string; amount: string; highlight?: boolean; amountColor?: string }[] = [];
+  private buildPayoutRows(payout: PayoutBreakdown, data: PayoutData, investmentBonus = 0): ReceiptRow[] {
+    const rows: ReceiptRow[] = [];
     const run = getRunState();
     const profession = selectProfession(run);
 
     const roundName =
-      data.round === GAMEPLAY.ROUNDS_PER_LEG
-        ? 'Defeat the Boss'
-        : data.round === 2
-          ? 'Complete Round 2'
-          : 'Complete Round 1';
+      data.round === GAMEPLAY.ROUNDS_PER_LEG ? 'Showdown' : data.round === 2 ? 'River Ford' : 'Mile Marker';
     if (payout.roundReward === 0 && run.difficulty >= 2 && data.round === 1) {
       rows.push({
         label: 'Thin Supplies',
         amount: 'No reward',
         highlight: true,
-        amountColor: TEXT_COLORS.ERROR_RED,
+        amountColor: TRAIL.STAMP,
       });
     } else {
       rows.push({ label: roundName, amount: `$${payout.roundReward}`, highlight: true });

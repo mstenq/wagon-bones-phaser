@@ -2,7 +2,9 @@
 // Cross-run achievement progress (Completionist+ / Completionist++).
 
 import { GameObjects, Scene } from 'phaser';
-import { COLORS, TEXT_COLORS, FONTS } from '../../game/Constants';
+import { TRAIL, UI } from '../../game/Constants';
+import { paragraph } from './frontier';
+import { inset, trailText, trailIcon, cutRect, type TrailIcon } from './trailArt';
 import {
   getCompletionistPlusPlusProgress,
   getCompletionistPlusProgress,
@@ -11,13 +13,12 @@ import {
 } from '../../game/Achievements';
 import { createCatalogModalShell, finalizeCatalogModal, type CatalogModalShell } from './catalogModal';
 
-const SCREEN_MARGIN = 12;
-const ROW_GAP = 48;
-const BAR_W = 320;
-const BAR_H = 14;
+const C = UI.CABINET;
+const F = UI.FRONTIER;
+const R = UI.RUN;
 
 interface AchievementDef {
-  id: string;
+  icon: TrailIcon;
   title: string;
   description: string;
   getProgress: () => AchievementProgress;
@@ -27,21 +28,21 @@ interface AchievementDef {
 
 const ACHIEVEMENTS: AchievementDef[] = [
   {
-    id: 'completionist_plus',
+    icon: 'medal',
     title: 'Completionist+',
-    description: 'Beat every profession at Level 8 difficulty',
+    description: 'Finish a Level 8 trail with every profession.',
     getProgress: getCompletionistPlusProgress,
   },
   {
-    id: 'completionist_plus_plus',
+    icon: 'cards',
     title: 'Completionist++',
-    description: 'Beat Level 8 while holding each equipment item at least once (across runs)',
+    description: 'Finish Level 8 with each piece of equipment. Progress carries across runs.',
     getProgress: getCompletionistPlusPlusProgress,
   },
   {
-    id: 'trail_mystic',
+    icon: 'star',
     title: 'Trail Mystic',
-    description: 'Discover every hidden hand type across your journeys',
+    description: 'Discover every hidden hand type.',
     getProgress: getTrailMysticProgress,
     hiddenUntilComplete: true,
   },
@@ -53,107 +54,76 @@ export class AchievementsModal extends GameObjects.Container {
   constructor(scene: Scene) {
     super(scene, 0, 0);
 
-    const screenW = scene.scale.width;
-    const screenH = scene.scale.height;
-
-    const panelX = SCREEN_MARGIN;
-    const panelY = SCREEN_MARGIN;
-    const panelW = screenW - SCREEN_MARGIN * 2;
-    const panelH = screenH - SCREEN_MARGIN * 2;
-
+    const { width, height } = scene.scale;
+    const entries = ACHIEVEMENTS.map((def) => ({ def, progress: def.getProgress() })).filter(
+      (a) => !a.def.hiddenUntilComplete || a.progress.complete,
+    );
+    const panelW = Math.min(C.AWARD_W, width - R.OUTER_PAD);
+    const compact = panelW < C.AWARD_LIMIT;
+    const rowH = compact ? C.AWARD_SMALL : C.AWARD_H;
+    const bodyH = entries.length * rowH + R.GAP;
+    const panelH = Math.min(height - 2 * R.COMPACT_PAD, C.INTRO_H + C.OPTIONS_FOOT + bodyH + R.GAP);
+    const panel = { panelX: (width - panelW) / 2, panelY: (height - panelH) / 2, panelW, panelH };
     this.shell = createCatalogModalShell({
       scene,
       parent: this,
-      screenW,
-      screenH,
-      panel: { panelX, panelY, panelW, panelH },
+      panel,
       title: 'Achievements',
-      subtitle: 'Cross-run completion goals',
-      titleFontSize: '24px',
-      titleY: 24,
-      subtitleY: 50,
-      listBottomOffset: 48,
+      subtitle: 'Your record across all journeys',
       onClose: () => this.destroy(),
     });
-
-    let layoutY = 24;
-
-    for (const achievement of ACHIEVEMENTS) {
-      const progress = achievement.getProgress();
-      if (achievement.hiddenUntilComplete && !progress.complete) continue;
-
-      layoutY = this.renderAchievementRow(achievement, progress, layoutY, !achievement.hiddenUntilComplete);
-      layoutY += ROW_GAP;
+    const root = this.shell.scrollContainer;
+    const w = this.shell.listWidth - R.GAP * 2;
+    const x = -w / 2;
+    for (const [i, { def, progress }] of entries.entries()) {
+      const top = R.GAP + i * rowH;
+      const frame = scene.add.graphics();
+      inset(frame, x, top, w, rowH - R.GAP, progress.complete ? TRAIL.FELT : TRAIL.WALNUT);
+      const size = compact ? C.BADGE : C.AWARD_ICON;
+      const iconX = x + size / 2 + R.GAP;
+      const iconY = top + (compact ? F.ROW + R.MOBILE_GAP : (rowH - R.GAP) / 2);
+      const icon = trailIcon(scene, def.icon, iconX, iconY, size);
+      const textX = iconX + size / 2 + R.GAP;
+      const textW = w / 2 - textX - R.GAP;
+      const label = trailText(scene, textX, top + F.TITLE_H * 0.7, def.title, F.SUBHEAD, {
+        align: 0,
+        maxWidth: textW,
+        color: TRAIL.GOLD,
+      });
+      const left = compact ? x + R.GAP : textX;
+      const bodyW = w / 2 - left - R.GAP;
+      const desc = paragraph(
+        scene,
+        left,
+        top + F.TITLE_H + (compact ? R.MOBILE_GAP : 0),
+        bodyW,
+        def.description,
+        compact ? C.SMALL : C.LABEL,
+        TRAIL.TEXT,
+        'left',
+      );
+      root.add([frame, icon, label, desc]);
+      const y = top + rowH - F.TITLE_H;
+      const status = progress.complete ? 'Unlocked' : progress.done + ' / ' + progress.total;
+      const count = trailText(scene, w / 2 - R.GAP, y, status, C.LABEL, {
+        align: 1,
+        color: progress.complete ? TRAIL.GREEN : TRAIL.GOLD,
+      });
+      root.add(count);
+      const barW = bodyW - count.displayWidth - R.GAP;
+      inset(frame, left, y - C.AWARD_BAR / 2, barW, C.AWARD_BAR);
+      const amount = progress.total ? progress.done / progress.total : 0;
+      if (amount > 0) {
+        frame.fillStyle(progress.complete ? TRAIL.LIGHT : TRAIL.BUY);
+        cutRect(frame, left + 2, y - C.AWARD_BAR / 2 + 2, (barW - 4) * amount, C.AWARD_BAR - 4, 2);
+      }
     }
-
-    this.shell.setContentHeight(layoutY);
-
+    this.shell.setContentHeight(bodyH);
     finalizeCatalogModal(this, scene);
   }
 
-  private renderAchievementRow(
-    achievement: AchievementDef,
-    progress: AchievementProgress,
-    startY: number,
-    showProgressBar: boolean,
-  ): number {
-    const titleColor = progress.complete ? '#ffd700' : TEXT_COLORS.PRIMARY;
-    const statusSuffix = progress.complete ? ' — Unlocked!' : '';
-
-    const title = this.scene.add
-      .text(0, startY, `${achievement.title}${statusSuffix}`, {
-        fontFamily: FONTS.HEADING,
-        fontSize: '18px',
-        color: titleColor,
-        fontStyle: 'bold',
-      })
-      .setOrigin(0.5, 0);
-    this.shell.scrollContainer.add(title);
-
-    const desc = this.scene.add
-      .text(0, startY + 26, achievement.description, {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '12px',
-        color: TEXT_COLORS.SECONDARY,
-        wordWrap: { width: BAR_W, useAdvancedWrap: true },
-        align: 'center',
-      })
-      .setOrigin(0.5, 0);
-    this.shell.scrollContainer.add(desc);
-
-    if (!showProgressBar) {
-      return startY + 26 + desc.height;
-    }
-
-    const barY = startY + 26 + desc.height + 12;
-    const barX = -BAR_W / 2;
-
-    const barBg = this.scene.add.graphics();
-    barBg.fillStyle(COLORS.SIDEBAR_SECTION_BORDER, 0.5);
-    barBg.fillRoundedRect(barX, barY, BAR_W, BAR_H, 4);
-    this.shell.scrollContainer.add(barBg);
-
-    const fillW = progress.total > 0 ? (progress.done / progress.total) * BAR_W : 0;
-    if (fillW > 0) {
-      const barFill = this.scene.add.graphics();
-      barFill.fillStyle(progress.complete ? 0xffd700 : 0x66aa66, 0.9);
-      barFill.fillRoundedRect(barX, barY, fillW, BAR_H, 4);
-      this.shell.scrollContainer.add(barFill);
-    }
-
-    const progressText = this.scene.add
-      .text(0, barY + BAR_H + 8, `${progress.done} / ${progress.total}`, {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '13px',
-        color: TEXT_COLORS.MUTED,
-      })
-      .setOrigin(0.5, 0);
-    this.shell.scrollContainer.add(progressText);
-
-    return barY + BAR_H + 8 + progressText.height;
-  }
-
-  destroy(fromScene?: boolean): void {
+  destroy(fromScene?: boolean) {
+    if (!this.scene) return;
     this.shell.destroyManagedObjects();
     super.destroy(fromScene);
   }

@@ -5,9 +5,11 @@ import { Scene } from 'phaser';
 import { EventBus, Events } from '../../game/EventBus';
 import { runStore } from '../../game/store/runStore';
 import { bindStore } from '../store/subscribe';
-import { TEXT_COLORS, FONTS, GAMEPLAY } from '../../game/Constants';
+import { TEXT_COLORS, FONTS, GAMEPLAY, UI } from '../../game/Constants';
 import type { LayoutResult } from '../ui/SceneLayout';
-import { createLegRoundPanels, computeLegRoundPanelGeometry } from '../ui/RoundInfo';
+import { createLegRoundPanels, type RoundInfoPanel } from '../ui/RoundInfo';
+import { heading } from '../ui/frontier';
+import { flourish } from '../ui/trailArt';
 import { TagTooltip } from '../ui/TagTooltip';
 import { createRunSceneShell } from './runSceneShell';
 import { gameFacade } from '../../game/facade';
@@ -38,6 +40,8 @@ const TOOLTIP_DEPTH = 400;
 
 export class RoundSelectScene extends Scene {
   private layout!: LayoutResult;
+  private panels: RoundInfoPanel[] = [];
+  private moving = false;
   private tagTooltip = new TagTooltip();
   private playbackRunner: PlaybackRunnerHandle | null = null;
 
@@ -46,17 +50,17 @@ export class RoundSelectScene extends Scene {
   }
 
   create() {
+    this.moving = false;
     this.scale.on('resize', this.onResize, this);
     bindStore(this, runStore, selectPurchasedPermitsRevision, () => this.scene.restart(), { fireImmediately: false });
-    this.events.on('shutdown', () => {
+    this.events.once('shutdown', () => {
       this.scale.off('resize', this.onResize, this);
       this.tagTooltip.hide();
     });
 
     const shell = createRunSceneShell(this, {
       layout: {
-        bgKey: null,
-        felt: true,
+        vista: 5,
         sidebarTitle: 'TRAIL MAP',
       },
       consumableReturnScene: 'RoundSelect',
@@ -97,48 +101,38 @@ export class RoundSelectScene extends Scene {
   }
 
   private onPermitBossReroll(): void {
-    if (!gameFacade.meta.tryBossPermitReroll()) return;
+    if (this.moving || !gameFacade.meta.tryBossPermitReroll()) return;
     this.tagTooltip.hide();
     this.scene.restart();
   }
 
-  private getRoundPanelLayout() {
-    const { contentCX, contentW, contentTop, contentBottom } = this.layout;
-    const isPortrait = this.layout.layoutMode === 'topbar';
-    const titleY = contentTop + (isPortrait ? 14 : 28);
-    const panelsY = titleY + (isPortrait ? 28 : 44);
-    const panelsH = contentBottom - panelsY - (isPortrait ? 8 : 14);
-    return {
-      isPortrait,
-      titleY,
-      bounds: {
-        x: contentCX - contentW / 2,
-        y: panelsY,
-        width: contentW,
-        height: panelsH,
-      },
-      layout: isPortrait ? ('rows' as const) : ('columns' as const),
-    };
-  }
-
   private buildRoundColumns(): void {
     const run = getRunState();
-    const { contentCX, contentX, contentW, contentTop } = this.layout;
-    const panelLayout = this.getRoundPanelLayout();
-    const titleFontSize = panelLayout.isPortrait ? `${Math.max(16, Math.floor(16 * this.layout.uiScale))}px` : '30px';
-
-    this.add
-      .text(contentCX, panelLayout.titleY, 'Choose Your Next Round', {
-        fontFamily: FONTS.HEADING,
-        fontSize: titleFontSize,
-        color: TEXT_COLORS.PRIMARY,
-      })
-      .setOrigin(0.5)
-      .setDepth(COL_DEPTH);
-
-    createLegRoundPanels(this, {
-      bounds: panelLayout.bounds,
-      layout: panelLayout.layout,
+    const { contentX, contentCX, contentW, contentTop, contentBottom, height, pouchMargin } = this.layout;
+    const short = height <= UI.RUN.SHORT_H;
+    const width = short ? contentW - UI.POUCH_SIZE - UI.RUN.GAP : contentW;
+    const room = (short ? height - pouchMargin : contentBottom) - contentTop;
+    const columns = width >= UI.RUN.ROUND_LIST_W && room >= UI.ROUTE.COLUMNS_H;
+    const headerH =
+      short || room < UI.ROUTE.TINY_H
+        ? 0
+        : columns && room > UI.RUN.ROUND_LIST_H
+          ? UI.ROUTE.MAIN_HEADING
+          : UI.RUN.ROUND_LIST_TITLE;
+    if (headerH) {
+      const title = heading(
+        this,
+        contentCX,
+        contentTop + headerH / 2,
+        contentW - UI.RUN.GAP,
+        'Choose Your Round',
+        headerH > UI.RUN.ROUND_LIST_TITLE ? UI.FRONTIER.HEADER : UI.FRONTIER.SUBHEAD,
+      );
+      flourish(this.add.graphics(), contentCX, title.y, Math.min(contentW, UI.ROUTE.LIMIT_W), title.displayWidth);
+    }
+    this.panels = createLegRoundPanels(this, {
+      bounds: { x: contentX, y: contentTop + headerH, width, height: room - headerH - UI.RUN.MOBILE_GAP },
+      layout: columns ? 'columns' : 'rows',
       currentRound: run.round,
       leg: run.leg,
       difficulty: run.difficulty,
@@ -182,6 +176,8 @@ export class RoundSelectScene extends Scene {
   }
 
   private onPlay(): void {
+    if (this.moving) return;
+    this.moving = true;
     this.tagTooltip.hide();
     sceneActions.clearRoundSelect();
     this.scene.start('Game', {});
@@ -190,7 +186,8 @@ export class RoundSelectScene extends Scene {
   private onSkip(): void {
     const run = getRunState();
     const tagDef = selectSkipPreviewTagForRound(run, run.round);
-    if (!tagDef) return;
+    if (!tagDef || this.moving) return;
+    this.moving = true;
     this.tagTooltip.hide();
 
     const skippedRound = run.round;
@@ -260,19 +257,9 @@ export class RoundSelectScene extends Scene {
   }
 
   private getRoundColumnCenter(round: number): { x: number; y: number } {
-    const panelLayout = this.getRoundPanelLayout();
-    const run = getRunState();
-    const geometry = computeLegRoundPanelGeometry(panelLayout.bounds, {
-      layout: panelLayout.layout,
-      currentRound: run.round,
-      showActions: true,
-      skippedRoundsThisLeg: run.skippedRoundsThisLeg,
-    });
-    const slot = geometry.panels.find((panel) => panel.round === round);
-    if (!slot) {
-      return { x: this.layout.contentCX, y: panelLayout.bounds.y + panelLayout.bounds.height / 2 };
-    }
-    return { x: slot.x + slot.width / 2, y: slot.y + slot.height / 2 };
+    // The store has already advanced by the time the earned tag starts moving.
+    const stop = this.panels[round - 1];
+    return { x: stop.x + stop.width / 2, y: stop.y + stop.height / 2 };
   }
 
   private showImmediateResult(result: ImmediateTagResult): void {

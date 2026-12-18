@@ -7,9 +7,9 @@
 
 import * as Phaser from 'phaser';
 import { GameObjects, Scene } from 'phaser';
+import { computePriceTagMetrics } from './itemCard/priceTagLayout';
 import { UI } from '../../game/Constants';
-import type { EquipmentInstance } from '../../game/ItemsSystem';
-import type { ItemDisplayResult } from '../../game/ItemsSystem';
+import type { EquipmentInstance, ItemDisplayResult } from '../../game/ItemsSystem';
 import type { RoundHintContext, ItemDisplayContext } from '../../game/displayContext';
 import { createActionTabs, type ActionTabsHandle, type ActionTabsShowOptions } from './actionTabs';
 import { ItemCardAuras } from './itemCard/ItemCardAuras';
@@ -17,10 +17,16 @@ import { ItemCardBadges } from './itemCard/ItemCardBadges';
 import { ItemCardChrome } from './itemCard/ItemCardChrome';
 import { ItemCardHints } from './itemCard/ItemCardHints';
 import { ItemCardTooltip } from './itemCard/ItemCardTooltip';
-import type { CardActionTabConfig, CardData, ItemCardLayout, ItemCardOptions } from './itemCard/itemCardTypes';
+import type {
+  CardActionTabConfig,
+  CardData,
+  InventoryAction,
+  ItemCardLayout,
+  ItemCardOptions,
+} from './itemCard/itemCardTypes';
 import { disableRoundPixelsTree } from './rotationSmoothing';
 
-export type { CardActionTabConfig, CardData, ItemCardOptions } from './itemCard/itemCardTypes';
+export type { CardActionTabConfig, CardData, InventoryAction, ItemCardOptions } from './itemCard/itemCardTypes';
 
 const CARD_W = UI.CARD_W;
 const CARD_H = UI.CARD_H;
@@ -33,6 +39,7 @@ export class ItemCard extends GameObjects.Container {
   private _equipment: EquipmentInstance | null = null;
   private readonly layout: ItemCardLayout;
   private readonly chrome: ItemCardChrome;
+  private cardHit?: GameObjects.Zone;
   private readonly badges: ItemCardBadges;
   private readonly auras: ItemCardAuras;
   private readonly hints: ItemCardHints;
@@ -62,18 +69,8 @@ export class ItemCard extends GameObjects.Container {
       () => this.chrome.cardBg,
       () => this.chrome.cardImage,
     );
-    this.hints = new ItemCardHints(scene, this, this.layout, def);
-    this.tooltip = new ItemCardTooltip(
-      scene,
-      this,
-      this.layout,
-      def,
-      () => this._equipment,
-      () => {
-        const matrix = this.getWorldTransformMatrix();
-        return { x: matrix.tx, y: matrix.ty };
-      },
-    );
+    this.hints = new ItemCardHints(scene, this, this.layout);
+    this.tooltip = new ItemCardTooltip(scene, this, this.layout);
     this.actionTabs = createActionTabs({
       scene,
       parent: this,
@@ -89,10 +86,22 @@ export class ItemCard extends GameObjects.Container {
     if (this._def.aura) this.auras.setup(this._def.aura);
 
     this.setSize(this.layout.cardW, this.layout.cardH);
-    this.setInteractive(
-      new Phaser.Geom.Rectangle(0, 0, this.layout.cardW, this.layout.cardH),
-      Phaser.Geom.Rectangle.Contains,
-    );
+    const hasTicket = this._options.mode === 'shop' && this._options.showCost !== false;
+    if (hasTicket || this._options.mode === 'compact') {
+      // A continuous hit target from the price or hint all the way across the face.
+      const ticket = hasTicket ? computePriceTagMetrics(cardScale) : null;
+      const extra = ticket?.spaceAbove ?? 0;
+      const w = ticket ? Math.max(this.layout.cardW, ticket.tagW, UI.RUN.TOUCH) : this.layout.cardW;
+      this.cardHit = scene.add
+        .zone(0, -extra / 2, w, this.layout.cardH + extra)
+        .setInteractive({ useHandCursor: true });
+      this.add(this.cardHit);
+      for (const event of ['pointerover', 'pointerout', 'pointerdown', 'pointerup']) {
+        this.cardHit.on(event, (pointer: Phaser.Input.Pointer) => this.emit(event, pointer));
+      }
+    } else {
+      this.setInteractive({ useHandCursor: true });
+    }
 
     this.on('pointerover', this.onPointerOver, this);
     this.on('pointerout', this.onPointerOut, this);
@@ -110,7 +119,7 @@ export class ItemCard extends GameObjects.Container {
     return this._equipment;
   }
   get tabsVisible(): boolean {
-    return this.actionTabs.visible;
+    return this.actionTabs.visible || !!this.tooltip.inspector;
   }
   get cardWidth(): number {
     return this.layout.cardW;
@@ -198,11 +207,14 @@ export class ItemCard extends GameObjects.Container {
     if (!this.scene) return;
     this.tooltip.hide();
     this.hideActionTabs(true);
+    this.cardHit?.disableInteractive();
     this.disableInteractive();
   }
 
   markSold(): void {
     this._sold = true;
+    this.hideTooltip();
+    this.cardHit?.disableInteractive();
     this.chrome.markSold();
   }
 
@@ -229,6 +241,7 @@ export class ItemCard extends GameObjects.Container {
 
   setSuppressHints(suppress: boolean): void {
     this.hints.setSuppressHints(suppress);
+    if (suppress) this.syncHintHitArea();
   }
 
   setTooltipContext(round: RoundHintContext | null, player: ItemDisplayContext | null = null): void {
@@ -239,16 +252,35 @@ export class ItemCard extends GameObjects.Container {
     this.tooltip.setEquipmentBeatLevel(level);
   }
 
-  updateHints(round: RoundHintContext | null, player: ItemDisplayContext): void {
+  updateHints(round: RoundHintContext | null, player: ItemDisplayContext, maxWidth?: number): void {
     this.setTooltipContext(round, player);
-    this.hints.update(round, player, (r, p) => this.resolveDisplay(r, p));
+    this.hints.update(round, player, (r, p) => this.resolveDisplay(r, p), maxWidth);
+    this.syncHintHitArea();
     this.syncRotationSmoothing();
+  }
+
+  private syncHintHitArea(): void {
+    if (this._options.mode !== 'compact' || !this.cardHit) return;
+    const { overhang, width } = this.hints;
+    this.cardHit.setY(overhang / 2).setSize(Math.max(width, this.cardWidth), this.cardHeight + overhang);
   }
 
   showActionTabs(tabs: CardActionTabConfig[], options?: ActionTabsShowOptions): void {
     this.actionTabs.show(tabs, options);
     this.tooltip.showActive((r, p) => this.resolveDisplay(r, p));
     this.syncRotationSmoothing();
+  }
+
+  showReference(): void {
+    this.tooltip.showActive((round, player) => this.resolveDisplay(round, player));
+  }
+
+  showPackPreview(x: number, bottom: number): void {
+    this.tooltip.showPackPreview((r, p) => this.resolveDisplay(r, p), x, bottom);
+  }
+
+  showInventoryActions(actions: InventoryAction[], instant = false): void {
+    this.tooltip.showActive((r, p) => this.resolveDisplay(r, p), actions, instant, this.hints.overhang);
   }
 
   hideActionTabs(animate: boolean = false): void {
@@ -265,13 +297,13 @@ export class ItemCard extends GameObjects.Container {
   }
 
   getActionTabContainers(): GameObjects.Container[] {
-    return this.actionTabs.getContainers();
+    const inspector = this.tooltip.inspector;
+    return inspector ? [inspector] : this.actionTabs.getContainers();
   }
 
   destroy(fromScene?: boolean): void {
     if (!this.scene) return;
     this.disableInteractive();
-    this.removeAllListeners();
     this.tooltip.destroy();
     this.actionTabs.hide();
     this.badges.destroy();
@@ -282,7 +314,7 @@ export class ItemCard extends GameObjects.Container {
   }
 
   private onPointerOver(pointer: Phaser.Input.Pointer): void {
-    if (pointer.wasTouch || this.actionTabs.visible) return;
+    if (pointer.wasTouch || this.tabsVisible) return;
     this.tooltip.showHover((r, p) => this.resolveDisplay(r, p));
   }
 

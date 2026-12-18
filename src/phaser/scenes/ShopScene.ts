@@ -7,30 +7,32 @@ import { Scene } from 'phaser';
 import { EventBus, Events } from '../../game/EventBus';
 import { gameFacade } from '../../game/facade';
 import type { ConsumableDef, UseConsumableResult } from '../../game/facade/consumable';
-import { canBuyAndUseConsumableInShop, getConsumableAtlasKey } from '../../game/facade/consumable';
+import {
+  canBuyAndUseConsumableInShop,
+  getConsumableAtlasKey,
+  getConsumableDefById,
+  hasRoomForCreatedEquipment,
+} from '../../game/facade/consumable';
 import type { EquipmentDef, EquipmentInstance, PackInstance } from '../../game/facade/shop';
-import { getConsumableDefById } from '../../game/facade/consumable';
 import { getPackDefById } from '../../game/facade/shop';
 import { resolveEquipmentInstance, resolveEquipmentList, storedFromEquipmentInstance } from '../../game/store/resolve';
-import {
-  selectProfession,
-  selectShopRerollCost,
-  selectTrailGuidesFree,
-  selectUsedEquipmentSlots,
-} from '../../game/store/selectors/runSelectors';
+import { selectEquipmentSlotsFree } from '../../game/store/selectors/runSelectors';
 import { resolveConsumableList } from '../../game/store/resolve';
-import { canAfford } from '../../game/store/economy';
+import { canAfford, selectMinBalance } from '../../game/store/economy';
 import { getPermitById } from '../../game/PermitsSystem';
-import { TEXT_COLORS, FONTS, UI } from '../../game/Constants';
+import { ANIM, FONTS, TRAIL, UI } from '../../game/Constants';
 import { ItemCard, CardActionTabConfig, type CardData } from '../ui/ItemCard';
 import { addDiceCardVisual } from '../ui/DiceCardVisual';
 import { getItemDisplayContext } from '../../game/displayContext';
 import { Button } from '../ui/Button';
+import { prefersReducedMotion } from '../ui/buttonTheme';
+import { DICE_ATLAS_KEY, resolveDiceAtlasFrame } from '../ui/diceAssets';
 import { EquipmentBar } from '../ui/EquipmentBar';
 import { ConsumableBar } from '../ui/ConsumableBar';
 import { isAutoDrainCommand } from '../playback/handlers';
 import { createRunSceneShell, type RunSceneShell } from './runSceneShell';
-import { computeFittedRowSpacing, computeLayoutMetrics, type CardBarMetrics } from '../ui/SceneLayout';
+import { computeShopLayout, type ShopLayout, type Shelf } from './shop/shopLayout';
+import { dealCard, drawTradingPost, shopCaption, soldPermit } from './shop/tradingPost';
 import {
   createShopActiveTabHandle,
   openShopCardTabs,
@@ -39,7 +41,6 @@ import {
   type ShopActiveTabHandle,
 } from './shop/shopCardInteractions';
 import { PermitDef, generateShopPermit, getPermitShopDiscount } from '../../game/PermitsSystem';
-import { computePriceTagMetrics } from '../ui/itemCard/priceTagLayout';
 import { Die } from '../../game/types';
 import { isDevMode, devLookupShopItem, devLookupPack, devLookupPermit } from '../../game/DevMode';
 import { playerAllowsDuplicateItems } from '../../game/BoosterPackSystem';
@@ -68,15 +69,21 @@ type ShopItem =
   | { type: 'consumable'; def: ConsumableDef; sold?: boolean }
   | { type: 'dice'; die: Die; displayDef: EquipmentDef; sold?: boolean };
 
+function hasRoomForShopEquipment(stock: ShopItem | undefined, run = getRunState()): boolean {
+  if (stock?.type === 'equipment') return stock.def.aura?.id === 'ghost' || selectEquipmentSlotsFree(run) > 0;
+  return stock?.type !== 'consumable' || hasRoomForCreatedEquipment(stock.def, run);
+}
+
 export class ShopScene extends Scene {
   private stockItems: ShopItem[];
   private packs: PackInstance[];
   private cards: ItemCard[] = [];
   private packCards: ItemCard[] = [];
-  private permitCard: ItemCard | null = null;
+  private readonly permitCards = new Map<ItemCard, PermitDef>();
+  private counter: ShopLayout;
   private rerollBtn: Button;
   private displayStoreUnsubs: Array<() => void> = [];
-  /** Shop row-1 objects (stock box, buttons, stock cards) — cleared on reroll without rebuilding equip bar. */
+  /** Only the merchandise and its price labels change on reroll. */
   private shopStockObjects: Phaser.GameObjects.GameObject[] = [];
   /** Avoid double stock rebuild when reroll handler and store subscription both fire. */
   private suppressStockRefresh = false;
@@ -211,31 +218,30 @@ export class ShopScene extends Scene {
     this.activeTab = createShopActiveTabHandle(this);
 
     this.scale.on('resize', this.onResize, this);
-    this.events.on('shutdown', () => {
+    this.events.once('shutdown', () => {
       this.scale.off('resize', this.onResize, this);
       this.tearDownShopSubscriptions();
       this.activeTab.destroy();
       this.runShell?.destroy();
       this.runShell = null;
+      this.permitCards.clear();
+      this.cards = [];
+      this.packCards = [];
+      this.shopStockObjects = [];
       this.stockItems = null!;
       this.packs = null!;
     });
 
-    this.buildLayout();
+    this.buildLayout(true);
     EventBus.emit(Events.SCENE_READY, this);
   }
 
-  private buildLayout(): void {
+  private buildLayout(animate = false): void {
     const run = getRunState();
-    const equipment = resolveEquipmentList(run);
-    const consumables = resolveConsumableList(run);
-    selectProfession(run);
-    const trailGuidesFree = selectTrailGuidesFree(run);
-    const bonusPermitIds = getSceneState().shop?.bonusPermitIds ?? [];
 
     this.runShell?.destroy();
     this.runShell = createRunSceneShell(this, {
-      layout: { bgKey: 'bg_shop', sidebarTitle: 'SHOP' },
+      layout: { bgKey: 'bg_shop', bgRegion: 'content' },
       consumableReturnScene: 'Shop',
       autoDestroyOnShutdown: false,
     });
@@ -244,8 +250,6 @@ export class ShopScene extends Scene {
     const layout = this.runShell.layout;
     this.equipBar = layout.equipBar;
     this.consumableBar = layout.consumableBar;
-    const contentL = layout.contentX;
-    const contentW = layout.contentW;
 
     this.equipBar.on('equipment-changed', () => {
       this.updateEquipHints();
@@ -258,26 +262,7 @@ export class ShopScene extends Scene {
     // Show equipment hints with default (shop) context
     this.updateEquipHints();
 
-    const layoutMetrics = this.getShopLayoutMetrics(contentL, contentW, layout.contentTop, layout.cardBar);
-    this.buildShopStock(run, equipment, consumables, trailGuidesFree, layoutMetrics);
-
-    // ─── Box 2: Voucher + Booster packs ───
-    const { box2Top, box2H, cardCY2, CARD_H, CARD_W, PREFERRED_SPACING, cardScale, BOX_RADIUS, BOX_PAD, BTN_COL_W } =
-      layoutMetrics;
-    const packBox = this.add.graphics();
-    packBox.fillStyle(0x0d0d1a, 0.75);
-    packBox.fillRoundedRect(contentL, box2Top, contentW, box2H, BOX_RADIUS);
-    packBox.lineStyle(2, 0x333355, 0.6);
-    packBox.strokeRoundedRect(contentL, box2Top, contentW, box2H, BOX_RADIUS);
-    packBox.setDepth(UI.SHOP_PANEL_DEPTH);
-
-    // Permit card (left side of box 2)
-    const voucherW = BTN_COL_W - 16;
-    const voucherH = CARD_H;
-    const voucherX = contentL + BOX_PAD + voucherW / 2 + 50;
-    const voucherY = cardCY2;
-
-    const permitAreaCenterX = voucherX;
+    const bonusPermitIds = getSceneState().shop?.bonusPermitIds ?? [];
     const primaryPermit = this.getOrGeneratePermit();
     const permitEntries: { permit: PermitDef; isPrimary: boolean }[] = [];
     const seenPermitIds = new Set<string>();
@@ -286,69 +271,48 @@ export class ShopScene extends Scene {
       seenPermitIds.add(primaryPermit.id);
     }
     for (const id of bonusPermitIds) {
-      if (seenPermitIds.has(id)) continue;
+      if (seenPermitIds.has(id) || run.purchasedPermits.includes(id)) continue;
       const bonus = getPermitById(id);
       if (bonus) {
         permitEntries.push({ permit: bonus, isPrimary: false });
         seenPermitIds.add(bonus.id);
       }
     }
-    this.renderPermitArea(
-      permitEntries,
-      permitAreaCenterX,
-      voucherW,
-      voucherW,
-      voucherY,
-      voucherH,
-      cardScale,
-      CARD_W,
-      PREFERRED_SPACING,
-    );
+    this.counter = computeShopLayout(layout, {
+      goods: Math.max(1, this.stockItems.length),
+      permits: Math.max(1, permitEntries.length),
+      packs: Math.max(1, this.packs.length),
+    });
+    drawTradingPost(this, layout, this.counter);
+    this.buildActions();
+    this.buildShopStock(animate);
+    const { permits, packs } = this.counter.shelves;
+    if (permitEntries.length === 0) soldPermit(this, permits);
+    for (const [i, entry] of permitEntries.entries()) {
+      this.renderPermitCard(entry.permit, entry.isPrimary, permits, i, animate);
+    }
 
-    // Booster packs (right side of box 2)
-    this.packCards = [];
-    const packAreaLeft = contentL + BOX_PAD + BTN_COL_W + 8;
-    const packAreaW = contentW - BOX_PAD * 2 - BTN_COL_W - 8;
-    const packSpacing = computeFittedRowSpacing(this.packs.length, packAreaW, CARD_W, PREFERRED_SPACING);
-    const packTotalW = (this.packs.length - 1) * packSpacing;
-    const packX0 = packAreaLeft + packAreaW / 2 - packTotalW / 2;
-
-    for (let i = 0; i < this.packs.length; i++) {
-      const packInst = this.packs[i];
-      const packCost = resolveShopPackPurchaseCost(packInst.def, this.getShopVisitMods(), run);
-      const packDisplayDef = buildShopPackDisplayDef(packInst.def, packCost);
-
-      const packCard = new ItemCard(this, packX0 + i * packSpacing, cardCY2, packDisplayDef, {
+    this.packCards = this.packs.map((pack, i) => {
+      const cost = resolveShopPackPurchaseCost(pack.def, this.getShopVisitMods(), run);
+      const def = buildShopPackDisplayDef(pack.def, cost);
+      const card = new ItemCard(this, packs.positions[i], packs.cardY, def, {
         mode: 'shop',
-        showCost: true,
         textureKey: 'packs',
         transparentBg: true,
-        cardScale,
+        cardScale: packs.scale,
       });
-      this.add.existing(packCard);
-      packCard.setTooltipContext(null, getItemDisplayContext());
-      packCard.setDepth(10);
-
-      if (this.isPackOpened(packInst)) {
-        packCard.markSold();
+      this.add.existing(card);
+      this.placeProduct(card, packs, i, animate, this.stockItems.length + permitEntries.length);
+      if (this.isPackOpened(pack)) {
+        card.markSold();
       } else {
-        packCard.setAffordable(canAfford(run, packCost));
-        this.setupPackCardClick(packCard, i);
+        card.setAffordable(canAfford(run, cost));
+        this.wireProduct(card, () => this.onBuyPack(card, i));
+        if (isDevMode())
+          this.addDevIcon(card.x + card.cardWidth / 2, card.y - card.cardHeight / 2, () => this.devSwapPack(i));
       }
-
-      this.packCards.push(packCard);
-    }
-
-    // Dev icons on booster packs
-    if (isDevMode()) {
-      for (let i = 0; i < this.packCards.length; i++) {
-        const packCard = this.packCards[i];
-        if (packCard.sold) continue;
-        this.addDevIcon(packX0 + i * packSpacing + packCard.cardWidth * 0.25, cardCY2 - CARD_H / 2 - 12, () =>
-          this.devSwapPack(i),
-        );
-      }
-    }
+      return card;
+    });
 
     this.tearDownShopSubscriptions();
     this.displayStoreUnsubs = [
@@ -359,9 +323,43 @@ export class ShopScene extends Scene {
         (state) => state.lastUsedConsumableId,
         () => this.refreshStockCardTooltipContexts(),
       ),
-      bindStore(this, sceneStore, selectShopStockRevision, () => this.onShopStockRevisionChanged()),
+      bindStore(this, sceneStore, selectShopStockRevision, () => this.onShopStockRevisionChanged(), {
+        fireImmediately: false,
+      }),
     ];
     this.maybeEnqueueShopTutorials();
+  }
+
+  private buildActions(): void {
+    const { leaveX, rerollX, btnY, btnW, btnH } = this.counter;
+    const options = { width: btnW, height: btnH, trail: true };
+    const leave = new Button(this, leaveX, btnY, 'Hit the Trail', { ...options, variant: 'primary' }).onClick(() => {
+      gameFacade.shop.processShopEnd(resolveEquipmentList());
+      this.tearDownShopSubscriptions();
+      sceneActions.clearShop();
+      this.scene.start('RoundSelect', {});
+    });
+    this.rerollBtn = new Button(this, rerollX, btnY, '', { ...options, variant: 'warning' }).onClick(() =>
+      this.onRerollShop(),
+    );
+    if (btnW >= UI.RUN.PLAY_ACTION_W) {
+      leave.setTrailIcon('wagon', UI.RUN.METER_ICON);
+      this.rerollBtn.setTrailIcon('reroll');
+    }
+    for (const button of [leave, this.rerollBtn]) {
+      button.setDepth(UI.SHOP_ACTION_BTN_DEPTH);
+      button.setLabelFontSize(btnW >= UI.RUN.PLAY_ACTION_W ? UI.RUN.FONT_TITLE : UI.RUN.FONT_BODY);
+    }
+  }
+
+  private placeProduct(card: ItemCard, shelf: Shelf, index: number, animate: boolean, offset = 0): void {
+    card.setTooltipContext(null, getItemDisplayContext());
+    card.setDepth(UI.MARKET.STOCK_DEPTH);
+    if (shelf.captionH) {
+      const caption = shopCaption(this, shelf, index, card.def.name);
+      if (shelf === this.counter.shelves.goods) this.shopStockObjects.push(caption);
+    }
+    if (animate) dealCard(this, card, index + offset);
   }
 
   private maybeEnqueueShopTutorials(): void {
@@ -391,8 +389,7 @@ export class ShopScene extends Scene {
     }
 
     card.markSold();
-    sceneActions.markShopPackOpened(packIndex);
-    this.syncShopToStore();
+    this.writePurchase(() => gameFacade.shop.markPackOpened(packIndex));
 
     // Burst open animation + SFX
     this.sound.play('sfx_explosion_release', { volume: 0.5 });
@@ -427,8 +424,7 @@ export class ShopScene extends Scene {
     const shopItem = this.stockItems[stockIndex];
     if (!shopItem || shopItem.type !== 'equipment') return;
     const def = shopItem.preview.def;
-    const run = getRunState();
-    if (def.aura?.id !== 'ghost' && selectUsedEquipmentSlots(run) >= run.maxEquipmentSlots) {
+    if (!hasRoomForShopEquipment(shopItem)) {
       this.showCardPopup(card, 'No space!');
       return;
     }
@@ -443,24 +439,8 @@ export class ShopScene extends Scene {
       this.showCardPopup(card, result.reason === 'no_space' ? 'No space!' : "Can't afford!");
       return;
     }
-    card.markSold();
-    this.markStockSold(card);
-    this.sound.play('sfx_coin', { volume: 0.5 });
+    this.finishPurchase(card);
     this.updateEquipHints();
-
-    card.setDepth(200);
-    this.tweens.add({
-      targets: card,
-
-      scaleX: 0.15,
-      scaleY: 0.15,
-      alpha: 0,
-      duration: 400,
-      ease: 'Power3',
-      onComplete: () => {
-        if (card.scene) card.destroy();
-      },
-    });
   }
 
   private onBuyDie(card: ItemCard, shopItem: { type: 'dice'; die: Die; displayDef: EquipmentDef }): void {
@@ -471,23 +451,7 @@ export class ShopScene extends Scene {
       this.showCardPopup(card, "Can't afford!");
       return;
     }
-    card.markSold();
-    this.markStockSold(card);
-    this.sound.play('sfx_coin', { volume: 0.5 });
-
-    // Animate card shrinking toward dice pouch
-    card.setDepth(200);
-    this.tweens.add({
-      targets: card,
-      scaleX: 0.15,
-      scaleY: 0.15,
-      alpha: 0,
-      duration: 400,
-      ease: 'Power3',
-      onComplete: () => {
-        if (card.scene) card.destroy();
-      },
-    });
+    this.finishPurchase(card);
   }
 
   private onBuyConsumable(card: ItemCard, def: ConsumableDef): void {
@@ -499,27 +463,55 @@ export class ShopScene extends Scene {
       this.showCardPopup(card, result.reason === 'no_space' ? 'No space!' : "Can't afford!");
       return;
     }
-    card.markSold();
+    this.finishPurchase(card);
+    this.recordConsumablePurchase();
+  }
+
+  /** A sale changes a single ticket, whereas a reroll deals a new row. Avoid re-entering
+   * the stock subscriber in the middle of a purchase or a pack opening animation. */
+  private writePurchase(commit: () => void): void {
+    this.suppressStockRefresh = true;
+    try {
+      commit();
+    } finally {
+      this.suppressStockRefresh = false;
+    }
+  }
+
+  private finishPurchase(card: ItemCard): void {
+    const item = this.stockItems[this.cards.indexOf(card)];
     this.markStockSold(card);
     this.sound.play('sfx_coin', { volume: 0.5 });
-    this.recordConsumablePurchase();
+    const layout = this.runShell?.layout;
+    if (!layout || prefersReducedMotion()) return;
 
-    // Animate card shrinking toward consumable bar
-    const targetX = this.consumableBar.x + this.consumableBar.width / 2;
-    const targetY = this.consumableBar.y + this.consumableBar.height / 2;
-    card.setDepth(200);
+    // A light copy of the illustration flies to the actual slot, independent of the rack's drag tweens.
+    let art: Phaser.GameObjects.Image;
+    let dest: { x: number; y: number };
+    if (item.type === 'dice') {
+      art = this.add.image(card.x, card.y, DICE_ATLAS_KEY, resolveDiceAtlasFrame(this, item.die));
+      art.setDisplaySize(card.cardWidth, card.cardWidth);
+      dest = { x: layout.dicePouch.x + UI.POUCH_SIZE / 2, y: layout.dicePouch.y + UI.POUCH_SIZE / 2 };
+    } else {
+      const bar = item.type === 'equipment' ? this.equipBar : this.consumableBar;
+      const count = bar.getCards().length;
+      dest = bar.getSlotWorldCenter(count - 1, count);
+      const key = item.type === 'equipment' ? 'items' : getConsumableAtlasKey(item.def.category);
+      art = this.add.image(card.x, card.y, key, item.def.id + '.png');
+      art.setDisplaySize(card.cardWidth, card.cardHeight);
+    }
+    art.setDepth(UI.CARD_BAR_INTERACTION_DEPTH);
     this.tweens.add({
-      targets: card,
-      x: targetX,
-      y: targetY,
-      scaleX: 0.15,
-      scaleY: 0.15,
+      targets: art,
+      x: dest.x,
+      y: dest.y,
+      angle: 12,
       alpha: 0,
-      duration: 400,
-      ease: 'Power3',
-      onComplete: () => {
-        if (card.scene) card.destroy();
-      },
+      scaleX: art.scaleX * 0.4,
+      scaleY: art.scaleY * 0.4,
+      duration: ANIM.SHOP_TRANSFER_MS,
+      ease: 'Cubic.easeOut',
+      onComplete: () => art.destroy(),
     });
   }
 
@@ -528,23 +520,16 @@ export class ShopScene extends Scene {
     if (card.sold) return;
     const stockIndex = this.cards.indexOf(card);
     const cost = this.resolveStockItemCost(stockIndex);
-    card.markSold();
+    if (!hasRoomForCreatedEquipment(def)) {
+      this.showCardPopup(card, 'Gear full!');
+      return;
+    }
+    if (!canAfford(getRunState(), cost)) {
+      this.showCardPopup(card, "Can't afford!");
+      return;
+    }
     this.markStockSold(card);
     this.sound.play('sfx_tarot1', { volume: 0.5 });
-
-    // Fade out card
-    card.setDepth(200);
-    this.tweens.add({
-      targets: card,
-      alpha: 0,
-      scaleX: 0.9,
-      scaleY: 0.9,
-      duration: 350,
-      ease: 'Power2',
-      onComplete: () => {
-        if (card.scene) card.destroy();
-      },
-    });
 
     const result = gameFacade.shop.buyAndUseConsumable(def, cost);
     this.handleConsumableResult(result);
@@ -552,73 +537,44 @@ export class ShopScene extends Scene {
 
   // ─── Shop Card Action Tabs ───
 
-  private setupShopCardClick(card: ItemCard, stockIndex: number): void {
+  /** All three shelves use the same tap, hover, price and affordability presentation. */
+  private wireProduct(card: ItemCard, buy: () => void, stock?: ShopItem): void {
     wireShopCardHover(this, card, this.activeTab);
-
     wireShopCardPointerUp(card, () => {
       if (card.sold) return;
-      card.setTooltipContext(null, getItemDisplayContext());
-
-      const shopItem = this.stockItems[stockIndex];
-      if (!shopItem) return;
-
-      const tabs: CardActionTabConfig[] = [];
-
-      if (shopItem.type === 'equipment') {
-        tabs.push({
-          label: 'BUY',
-          color: 0x2255aa,
+      const run = getRunState();
+      card.setTooltipContext(null, getItemDisplayContext(run));
+      const cost = card.def.cost ?? 0;
+      const affordable = canAfford(run, cost);
+      const full = !hasRoomForShopEquipment(stock, run);
+      const shortage = cost - (run.balance - selectMinBalance(run));
+      const disabled = full || !affordable;
+      const label = full ? 'Gear full' : !affordable ? 'Short $' + shortage : cost === 0 ? 'Free' : 'Buy $' + cost;
+      const tabs: CardActionTabConfig[] = [
+        {
+          label,
+          disabled,
+          color: disabled ? TRAIL.BUTTON.disabled.face : TRAIL.BUY,
           position: 'bottom',
           callback: () => {
             this.activeTab.dismiss();
-            void this.confirmCursedEquipmentPurchase(card, stockIndex, shopItem.preview);
+            buy();
           },
-        });
-      } else if (shopItem.type === 'dice') {
+        },
+      ];
+      if (stock?.type === 'consumable' && stock.def.shopBuyAndUse) {
+        const usable = affordable && canBuyAndUseConsumableInShop(stock.def);
         tabs.push({
-          label: 'BUY',
-          color: 0x2255aa,
-          position: 'bottom',
+          label: 'BUY\n& USE',
+          color: usable ? TRAIL.USE : TRAIL.BUTTON.disabled.face,
+          textColor: usable ? TRAIL.TEXT : TRAIL.MUTED,
+          disabled: !usable,
           callback: () => {
             this.activeTab.dismiss();
-            this.onBuyDie(card, shopItem);
+            this.onBuyAndUseConsumable(card, stock.def);
           },
         });
-      } else {
-        tabs.push({
-          label: 'BUY',
-          color: 0x2255aa,
-          position: 'bottom',
-          callback: () => {
-            this.activeTab.dismiss();
-            this.onBuyConsumable(card, shopItem.def);
-          },
-        });
-
-        const canBuyAndUse = canBuyAndUseConsumableInShop(shopItem.def);
-        if (shopItem.def.id === 'second_helpings') {
-          tabs.push({
-            label: 'BUY\n& USE',
-            color: canBuyAndUse ? 0x338833 : 0x555555,
-            textColor: canBuyAndUse ? '#ffffff' : '#bbbbbb',
-            disabled: !canBuyAndUse,
-            callback: () => {
-              this.activeTab.dismiss();
-              this.onBuyAndUseConsumable(card, shopItem.def);
-            },
-          });
-        } else if (canBuyAndUse) {
-          tabs.push({
-            label: 'BUY\n& USE',
-            color: 0x338833,
-            callback: () => {
-              this.activeTab.dismiss();
-              this.onBuyAndUseConsumable(card, shopItem.def);
-            },
-          });
-        }
       }
-
       openShopCardTabs(this, card, tabs, this.activeTab);
     });
   }
@@ -637,19 +593,20 @@ export class ShopScene extends Scene {
 
     const text = this.add
       .text(worldX, worldY - 40, message, {
-        fontFamily: 'sans-serif',
-        fontSize: '24px',
-        color: '#fff',
+        fontFamily: FONTS.TITLE,
+        fontSize: UI.RUN.FONT_TITLE + 'px',
+        color: TRAIL.DANGER,
         stroke: '#000000',
         strokeThickness: 3,
       })
       .setOrigin(0.5)
-      .setDepth(1000);
+      .setDepth(UI.CARD_TOOLTIP_ACTIVE_DEPTH);
+    const margin = text.width / 2 + UI.RUN.OUTER_PAD;
+    text.setX(Phaser.Math.Clamp(worldX, margin, this.scale.width - margin));
 
     this.tweens.add({
       targets: text,
       y: text.y - 15,
-      fontSize: '32px',
       alpha: 0,
       duration: 2000,
       ease: 'Power2',
@@ -689,172 +646,37 @@ export class ShopScene extends Scene {
       const packCard = this.packCards[i];
       if (packCard.sold || !shop.packs[i]?.opened) continue;
       packCard.markSold();
-      packCard.removeAllListeners();
     }
   }
 
-  private getShopLayoutMetrics(contentL: number, contentW: number, contentTop: number, cardBar: CardBarMetrics) {
-    const BOX_RADIUS = 12;
-    const BOX_PAD = 16;
-    const BOX_GAP = 12;
-    const cardScale = cardBar.cardScale;
-    const CARD_H = UI.CARD_H * cardScale;
-    const CARD_W = UI.CARD_W * cardScale;
-    const PREFERRED_SPACING = cardBar.cardSpacing;
-    const PRICE_TAG_SPACE = computePriceTagMetrics(cardScale).spaceAbove;
-    const BTN_COL_W = Math.max(96, Math.floor(130 * cardBar.displayScale));
-    const rowInnerH = CARD_H + PRICE_TAG_SPACE + BOX_PAD * 2;
-    const box1Top = contentTop + 4;
-    const box1H = rowInnerH;
-    const box2Top = box1Top + box1H + BOX_GAP;
-    const box2H = rowInnerH;
-    const cardCY1 = box1Top + BOX_PAD + PRICE_TAG_SPACE + CARD_H / 2;
-    const cardCY2 = box2Top + BOX_PAD + PRICE_TAG_SPACE + CARD_H / 2;
-    return {
-      contentL,
-      contentW,
-      box1Top,
-      box1H,
-      box2Top,
-      box2H,
-      cardCY1,
-      cardCY2,
-      CARD_H,
-      CARD_W,
-      PREFERRED_SPACING,
-      cardScale,
-      BOX_RADIUS,
-      BOX_PAD,
-      BTN_COL_W,
-    };
-  }
-
-  private trackShopStockObject(obj: Phaser.GameObjects.GameObject): void {
-    this.shopStockObjects.push(obj);
-  }
-
-  private raiseShopActionButtons(): void {
-    for (const obj of this.shopStockObjects) {
-      if (!(obj instanceof Button)) continue;
-      obj.setDepth(UI.SHOP_ACTION_BTN_DEPTH);
-    }
-  }
-
-  private clearShopStock(preserveActionButtons = false): void {
+  private clearShopStock(): void {
     this.activeTab.dismiss();
-    for (const card of this.cards) {
-      card.hideTooltip();
-    }
-    const keptObjects: Phaser.GameObjects.GameObject[] = [];
-    for (const obj of this.shopStockObjects) {
-      if (preserveActionButtons && obj instanceof Button) {
-        keptObjects.push(obj);
-        continue;
-      }
+    for (const obj of [...this.shopStockObjects, ...this.cards]) {
       if (obj.scene) obj.destroy();
     }
-    this.shopStockObjects = preserveActionButtons ? keptObjects : [];
-    for (const card of this.cards) {
-      if (card.scene) card.destroy();
-    }
+    this.shopStockObjects = [];
     this.cards = [];
-    if (!preserveActionButtons) {
-      this.rerollBtn = null!;
-    }
   }
 
-  /** Tear down shop UI before resize or full layout rebuild (mirrors CardBar card cleanup). */
+  /** Tear down every store and pointer binding before recreating the responsive shell. */
   private tearDownShopLayout(): void {
+    this.tearDownShopSubscriptions();
     clearSceneCardTooltips(this);
     this.clearShopStock();
-
-    for (const packCard of this.packCards) {
-      if (packCard.scene) packCard.destroy();
-    }
     this.packCards = [];
-
-    if (this.permitCard?.scene) {
-      this.permitCard.hideTooltip();
-      this.permitCard.destroy();
-    }
-    this.permitCard = null;
-
+    this.permitCards.clear();
     this.runShell?.destroy();
     this.runShell = null;
     this.children.removeAll(true);
   }
 
-  private buildShopStock(
-    run: ReturnType<typeof getRunState>,
-    equipment: EquipmentInstance[],
-    consumables: ReturnType<typeof resolveConsumableList>,
-    _trailGuidesFree: boolean,
-    metrics: ReturnType<typeof this.getShopLayoutMetrics>,
-    reuseActionButtons = false,
-  ): void {
-    const {
-      contentL,
-      contentW,
-      box1Top,
-      box1H,
-      cardCY1,
-      CARD_H,
-      CARD_W,
-      PREFERRED_SPACING,
-      cardScale,
-      BOX_RADIUS,
-      BOX_PAD,
-      BTN_COL_W,
-    } = metrics;
-    if (!reuseActionButtons) {
-      this.shopStockObjects = [];
-    }
-
-    const shopBox = this.add.graphics();
-    shopBox.fillStyle(0x0d0d1a, 0.75);
-    shopBox.fillRoundedRect(contentL, box1Top, contentW, box1H, BOX_RADIUS);
-    shopBox.lineStyle(2, 0x333355, 0.6);
-    shopBox.strokeRoundedRect(contentL, box1Top, contentW, box1H, BOX_RADIUS);
-    shopBox.setDepth(UI.SHOP_PANEL_DEPTH);
-    this.trackShopStockObject(shopBox);
-
-    const btnColX = contentL + BOX_PAD + BTN_COL_W / 2 - 6;
-    const btnW = BTN_COL_W - 16;
-    const btnH = Math.max(44, Math.floor((52 * metrics.cardScale) / UI.CARD_BAR_BASE_SCALE));
-
-    if (!reuseActionButtons || !this.rerollBtn?.scene) {
-      const hitTrailBtn = new Button(this, btnColX, cardCY1 - btnH / 2 - 8, 'Hit the\nTrail', {
-        variant: 'danger',
-        width: btnW,
-        height: btnH,
-      }).onClick(() => {
-        gameFacade.shop.processShopEnd(resolveEquipmentList());
-        this.tearDownShopSubscriptions();
-        sceneActions.clearShop();
-        this.scene.start('RoundSelect', {});
-      });
-      hitTrailBtn.setDepth(UI.SHOP_ACTION_BTN_DEPTH);
-      this.trackShopStockObject(hitTrailBtn);
-
-      this.rerollBtn = new Button(this, btnColX, cardCY1 + btnH / 2 + 8, `Reroll\n$${selectShopRerollCost(run)}`, {
-        variant: 'success',
-        width: btnW,
-        height: btnH,
-      });
-      this.rerollBtn.setEnabled(gameFacade.shop.canRerollShop(run));
-      this.rerollBtn.onClick(() => this.onRerollShop());
-      this.rerollBtn.setDepth(UI.SHOP_ACTION_BTN_DEPTH);
-      this.trackShopStockObject(this.rerollBtn);
-    } else {
-      this.raiseShopActionButtons();
-    }
-
+  private buildShopStock(animate: boolean): void {
+    const run = getRunState();
+    const equipment = resolveEquipmentList(run);
+    const consumables = resolveConsumableList(run);
+    const shelf = this.counter.shelves.goods;
+    const cardScale = shelf.scale;
     this.cards = [];
-    const cardAreaLeft = contentL + BOX_PAD + BTN_COL_W + 8;
-    const cardAreaW = contentW - BOX_PAD * 2 - BTN_COL_W - 8;
-    const stockSpacing = computeFittedRowSpacing(this.stockItems.length, cardAreaW, CARD_W, PREFERRED_SPACING);
-    const stockTotalW = this.stockItems.length > 1 ? (this.stockItems.length - 1) * stockSpacing : 0;
-    const cardStartX = cardAreaLeft + cardAreaW / 2 - stockTotalW / 2;
     for (let i = 0; i < this.stockItems.length; i++) {
       const shopItem = this.stockItems[i];
       const consumableTextureKey =
@@ -862,7 +684,7 @@ export class ShopScene extends Scene {
       const itemDef = shopItem.type === 'dice' ? shopItem.displayDef : shopItem.def;
       const purchaseCost = this.resolveStockItemCost(i);
       const displayDef = { ...itemDef, cost: purchaseCost };
-      const card = new ItemCard(this, cardStartX + i * stockSpacing, cardCY1, displayDef as CardData, {
+      const card = new ItemCard(this, shelf.positions[i], shelf.cardY, displayDef as CardData, {
         mode: 'shop',
         showCost: true,
         cardScale,
@@ -880,71 +702,48 @@ export class ShopScene extends Scene {
           interactive: false,
         });
       }
-      card.setTooltipContext(null, getItemDisplayContext(run));
-      card.setDepth(10);
-      this.trackShopStockObject(card);
-
-      if (shopItem.sold) {
-        card.markSold();
-        this.cards.push(card);
-        continue;
-      }
-
-      const allowDupes = playerAllowsDuplicateItems(run);
-      if (shopItem.type === 'equipment') {
-        const alreadyOwned = equipment.some((e) => e.def.id === shopItem.def.id);
-        if (alreadyOwned && !allowDupes) {
-          card.markSold();
-        } else {
-          const canAffordEquip =
-            canAfford(run, purchaseCost) &&
-            (shopItem.def.aura?.id === 'ghost' || selectUsedEquipmentSlots(run) < run.maxEquipmentSlots);
-          card.setAffordable(canAffordEquip);
-          this.setupShopCardClick(card, i);
-        }
-      } else if (shopItem.type === 'consumable') {
-        const alreadyOwned = consumables.some((c) => c.def.id === shopItem.def.id);
-        if (alreadyOwned && !allowDupes) {
-          card.markSold();
-        } else {
-          card.setAffordable(canAfford(run, purchaseCost));
-          this.setupShopCardClick(card, i);
-        }
-      } else {
-        card.setAffordable(canAfford(run, purchaseCost));
-        this.setupShopCardClick(card, i);
-      }
+      this.placeProduct(card, shelf, i, animate && !shopItem.sold);
 
       this.cards.push(card);
+      const owned =
+        shopItem.type === 'equipment'
+          ? equipment.some((e) => e.def.id === shopItem.def.id)
+          : shopItem.type === 'consumable' && consumables.some((c) => c.def.id === shopItem.def.id);
+      if (shopItem.sold || (owned && !playerAllowsDuplicateItems(run))) {
+        card.markSold();
+        continue;
+      }
+      this.wireProduct(
+        card,
+        () => {
+          if (shopItem.type === 'equipment') void this.confirmCursedEquipmentPurchase(card, i, shopItem.preview);
+          else if (shopItem.type === 'dice') this.onBuyDie(card, shopItem);
+          else this.onBuyConsumable(card, shopItem.def);
+        },
+        shopItem,
+      );
     }
 
     if (isDevMode()) {
       for (let i = 0; i < this.cards.length; i++) {
         const card = this.cards[i];
         if (card.sold) continue;
-        this.addDevIcon(cardStartX + i * stockSpacing + CARD_H * 0.25, cardCY1 - CARD_H / 2 - 12, () =>
+        const swap = this.addDevIcon(shelf.positions[i] + card.cardWidth / 2, card.y - card.cardHeight / 2, () =>
           this.devSwapShopItem(i),
         );
+        this.shopStockObjects.push(swap);
       }
     }
   }
 
   private rebuildShopStockOnly(): void {
-    this.clearShopStock(true);
-    const run = getRunState();
-    const { width } = this.scale;
-    const layout = computeLayoutMetrics(width, this.scale.height);
-    const contentL = layout.contentX;
-    const contentW = layout.contentW;
-    const shopMetrics = this.getShopLayoutMetrics(contentL, contentW, layout.contentTop, layout.cardBar);
-    this.buildShopStock(
-      run,
-      resolveEquipmentList(run),
-      resolveConsumableList(run),
-      selectTrailGuidesFree(run),
-      shopMetrics,
-      true,
-    );
+    if (this.stockItems.length !== this.counter.shelves.goods.positions.length) {
+      this.tearDownShopLayout();
+      this.buildLayout(true);
+      return;
+    }
+    this.clearShopStock();
+    this.buildShopStock(true);
     this.updateDisplays();
   }
 
@@ -985,14 +784,7 @@ export class ShopScene extends Scene {
       if (card.sold) continue;
       const shopItem = this.stockItems[i];
       const cost = this.resolveStockItemCost(i);
-      if (shopItem.type === 'equipment') {
-        const canAffordEquip =
-          canAfford(run, cost) &&
-          (shopItem.def.aura?.id === 'ghost' || shopInputs.usedEquipmentSlots < shopInputs.maxEquipmentSlots);
-        card.setAffordable(canAffordEquip);
-      } else {
-        card.setAffordable(canAfford(run, cost));
-      }
+      card.setAffordable(canAfford(run, cost) && hasRoomForShopEquipment(shopItem, run));
       card.setTooltipContext(null, tooltipPlayer);
     }
 
@@ -1005,17 +797,14 @@ export class ShopScene extends Scene {
       packCard.setAffordable(canAfford(run, packCost));
     }
 
-    if (this.permitCard && !this.permitCard.sold) {
-      const permit = run.currentLegPermitId ? getPermitById(run.currentLegPermitId) : null;
-      if (permit) {
-        this.permitCard.setAffordable(canAfford(run, this.getPermitCost(permit, run.purchasedPermits)));
-      }
+    for (const [card, permit] of this.permitCards) {
+      if (!card.sold) card.setAffordable(canAfford(run, this.getPermitCost(permit, run.purchasedPermits)));
     }
 
     if (this.rerollBtn?.scene) {
       this.rerollBtn.setEnabled(shopInputs.canRerollShop);
       const rerollCost = shopInputs.shopRerollCost;
-      this.rerollBtn.setText(rerollCost === 0 ? 'Reroll\nFREE' : `Reroll\n$${rerollCost}`);
+      this.rerollBtn.setText(rerollCost === 0 ? 'Reroll Free' : `Reroll  $${rerollCost}`);
     }
   }
 
@@ -1032,17 +821,7 @@ export class ShopScene extends Scene {
 
   private onResize(): void {
     const shop = getSceneState().shop;
-    if (shop) {
-      this.stockItems = shop.stock.map((s) => this.deserializeShopItem(s));
-      this.packs = shop.packs.map((p) => {
-        const def = getPackDefById(p.defId);
-        if (!def) throw new Error(`Unknown pack: ${p.defId}`);
-        return { def, id: p.instanceId };
-      });
-      if (getRunState().shopRerollCount !== shop.shopRerollCount) {
-        runActions.patch({ shopRerollCount: shop.shopRerollCount });
-      }
-    }
+    if (shop) this.hydrateShopFromState(shop);
     this.tearDownShopLayout();
     this.buildLayout();
   }
@@ -1056,109 +835,30 @@ export class ShopScene extends Scene {
     const idx = this.cards.indexOf(card);
     if (idx >= 0 && this.stockItems[idx]) {
       this.stockItems[idx].sold = true;
-      sceneActions.markShopStockSold(idx);
-      this.syncShopToStore();
+      card.markSold();
+      this.writePurchase(() => sceneActions.markShopStockSold(idx));
     }
   }
 
   // ─── Permit Helpers ───
 
-  private renderPermitArea(
-    entries: { permit: PermitDef; isPrimary: boolean }[],
-    areaCenterX: number,
-    areaWidth: number,
-    voucherW: number,
-    voucherY: number,
-    voucherH: number,
-    cardScale: number,
-    cardW: number,
-    preferredSpacing: number,
-  ): void {
-    this.permitCard = null;
-
-    if (entries.length === 0) {
-      this.renderPermitAreaLabel(areaCenterX - cardW / 2 - 14, voucherY, cardScale);
-      this.renderPermitCard(null, areaCenterX, voucherY, voucherW, voucherH, cardScale, true);
-      return;
-    }
-
-    const count = entries.length;
-    const spacing = computeFittedRowSpacing(count, areaWidth, cardW, preferredSpacing);
-    const rowTotalW = count > 1 ? (count - 1) * spacing : 0;
-    const startX = areaCenterX - rowTotalW / 2;
-
-    this.renderPermitAreaLabel(startX - cardW / 2 - 14, voucherY, cardScale);
-
-    for (let i = 0; i < entries.length; i++) {
-      const entry = entries[i]!;
-      const cardX = startX + i * spacing;
-      this.renderPermitCard(entry.permit, cardX, voucherY, voucherW, voucherH, cardScale, entry.isPrimary);
-    }
-  }
-
-  private renderPermitAreaLabel(labelX: number, voucherY: number, cardScale: number): void {
-    const labelFontSize = Math.max(10, Math.round(13 * (cardScale / UI.CARD_BAR_BASE_SCALE)));
-    const permitLabel = this.add.text(labelX, voucherY, 'PERMITS', {
-      fontFamily: 'Arial',
-      fontSize: `${labelFontSize}px`,
-      color: '#ccccdd',
-      fontStyle: 'bold',
-      align: 'center',
-      letterSpacing: 0.5,
+  private renderPermitCard(permit: PermitDef, primary: boolean, shelf: Shelf, index: number, animate: boolean): void {
+    const def = buildShopPermitDisplayDef(permit, this.getPermitCost(permit));
+    const card = new ItemCard(this, shelf.positions[index], shelf.cardY, def, {
+      mode: 'shop',
+      textureKey: 'permits',
+      transparentBg: true,
+      cardScale: shelf.scale,
     });
-    permitLabel.setOrigin(0.5);
-    permitLabel.setRotation(-Math.PI / 2);
-    permitLabel.setAlpha(0.85);
-    permitLabel.setDepth(5);
-  }
-
-  private renderPermitCard(
-    permit: PermitDef | null,
-    voucherX: number,
-    voucherY: number,
-    voucherW: number,
-    voucherH: number,
-    cardScale: number,
-    isPrimary: boolean,
-  ): void {
-    if (permit) {
-      const permitDisplayDef = buildShopPermitDisplayDef(permit, this.getPermitCost(permit));
-
-      const permitItemCard = new ItemCard(this, voucherX, voucherY, permitDisplayDef, {
-        mode: 'shop',
-        showCost: true,
-        textureKey: 'permits',
-        transparentBg: true,
-        cardScale,
-        tabAnchorX: (UI.CARD_W * cardScale) / 2,
-      });
-      this.add.existing(permitItemCard);
-      permitItemCard.setTooltipContext(null, getItemDisplayContext());
-      permitItemCard.setDepth(10);
-      permitItemCard.setAffordable(canAfford(getRunState(), permitDisplayDef.cost));
-      this.setupPermitCardClick(permitItemCard, permit, isPrimary);
-      if (isPrimary) this.permitCard = permitItemCard;
-
-      if (isDevMode() && isPrimary) {
-        this.addDevIcon(voucherX + voucherW * 0.35, voucherY - voucherH / 2 - 12, () => this.devSwapPermit());
-      }
-    } else if (isPrimary) {
-      const voucherSlot = this.add.graphics();
-      voucherSlot.fillStyle(0x1a1a2e, 0.6);
-      voucherSlot.fillRoundedRect(-voucherW / 2, -voucherH / 2, voucherW, voucherH, 8);
-      voucherSlot.lineStyle(1.5, 0x444466, 0.5);
-      voucherSlot.strokeRoundedRect(-voucherW / 2, -voucherH / 2, voucherW, voucherH, 8);
-      voucherSlot.setPosition(voucherX, voucherY);
-
-      this.add
-        .text(voucherX, voucherY, 'SOLD', {
-          fontFamily: FONTS.HEADING,
-          fontSize: '12px',
-          color: TEXT_COLORS.MUTED,
-          align: 'center',
-        })
-        .setOrigin(0.5)
-        .setAlpha(0.4);
+    this.add.existing(card);
+    this.placeProduct(card, shelf, index, animate, this.stockItems.length);
+    card.setAffordable(canAfford(getRunState(), def.cost));
+    this.wireProduct(card, () => this.onBuyPermit(card, permit, primary));
+    this.permitCards.set(card, permit);
+    if (isDevMode() && primary) {
+      this.addDevIcon(shelf.positions[index] + card.cardWidth / 2, card.y - card.cardHeight / 2, () =>
+        this.devSwapPermit(),
+      );
     }
   }
 
@@ -1179,52 +879,6 @@ export class ShopScene extends Scene {
   ): number {
     const discount = getPermitShopDiscount(purchasedPermits);
     return Math.max(1, Math.floor(permit.cost * (1 - discount)));
-  }
-
-  /** Set up click-to-buy on a booster pack card */
-  private setupPackCardClick(card: ItemCard, packIndex: number): void {
-    wireShopCardHover(this, card, this.activeTab);
-
-    wireShopCardPointerUp(card, () => {
-      if (card.sold) return;
-
-      const tabs: CardActionTabConfig[] = [
-        {
-          label: 'BUY',
-          color: 0x2255aa,
-          position: 'bottom',
-          callback: () => {
-            this.activeTab.dismiss();
-            this.onBuyPack(card, packIndex);
-          },
-        },
-      ];
-
-      openShopCardTabs(this, card, tabs, this.activeTab);
-    });
-  }
-
-  /** Set up click-to-buy on the permit card */
-  private setupPermitCardClick(card: ItemCard, permit: PermitDef, isPrimary: boolean): void {
-    wireShopCardHover(this, card, this.activeTab);
-
-    wireShopCardPointerUp(card, () => {
-      if (card.sold) return;
-
-      const tabs: CardActionTabConfig[] = [
-        {
-          label: 'BUY',
-          color: 0x7722aa,
-          position: 'bottom',
-          callback: () => {
-            this.activeTab.dismiss();
-            this.onBuyPermit(card, permit, isPrimary);
-          },
-        },
-      ];
-
-      openShopCardTabs(this, card, tabs, this.activeTab);
-    });
   }
 
   /** Handle purchasing a permit */
@@ -1251,7 +905,7 @@ export class ShopScene extends Scene {
       ease: 'Power2',
       onComplete: () => {
         card.destroy();
-        const currentStored = this.stockItems.map((item) => this.serializeShopItem(item));
+        const currentStored = this.stockItems.map((item, i) => this.serializeShopItem(item, i));
         const refreshedStored = refreshShopStockAfterPermitPurchase(currentStored, permit);
         this.stockItems = refreshedStored.map((s) => this.deserializeShopItem(s));
         this.syncShopToStore();
@@ -1265,7 +919,7 @@ export class ShopScene extends Scene {
   // ─── Dev Mode Helpers ───
 
   /** Add a small dev wrench icon at (x, y) that calls `onClick` when clicked */
-  private addDevIcon(x: number, y: number, onClick: () => void): void {
+  private addDevIcon(x: number, y: number, onClick: () => void): Phaser.GameObjects.Text {
     const icon = this.add
       .text(x, y, '🔧', {
         fontSize: '18px',
@@ -1279,6 +933,7 @@ export class ShopScene extends Scene {
     });
     icon.on('pointerover', () => icon.setScale(1.3));
     icon.on('pointerout', () => icon.setScale(1));
+    return icon;
   }
 
   /** Dev: swap a shop stock item by prompting for an ID */

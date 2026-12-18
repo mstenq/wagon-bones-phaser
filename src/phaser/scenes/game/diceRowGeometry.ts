@@ -1,24 +1,20 @@
 // ─── Shared dice row layout math (arc fan + centered X positions) ───
 
-import { DICE, UI } from '../../../game/Constants';
+import { DICE, GAMEPLAY, UI } from '../../../game/Constants';
 
-function clamp01(value: number): number {
-  return Math.max(0, Math.min(1, value));
-}
+const R = UI.RUN;
 
 /** Side inset for centering a dice row within the content area. */
 export function computeDiceRowEdgePad(contentWidth: number): number {
-  if (contentWidth >= UI.DICE_ROW_COMPACT_WIDTH) return UI.DICE_ROW_EDGE_PAD;
-  if (contentWidth < 450) return 4;
-  return UI.DICE_ROW_EDGE_PAD_COMPACT;
+  return contentWidth < UI.DICE_ROW_COMPACT_WIDTH ? R.TRAY_MOBILE_PAD : R.TRAY_PAD;
 }
 
-/** Uniform scale for dice sprites when the play area is narrow. */
+/** Keep standard rolls edge-to-edge on phones and let unusually large hands fan. */
 export function computeDiceDisplayScale(contentWidth: number): number {
-  if (contentWidth >= UI.DICE_ROW_COMPACT_WIDTH) return 1;
-  const minWidth = 360;
-  const t = clamp01((contentWidth - minWidth) / (UI.DICE_ROW_COMPACT_WIDTH - minWidth));
-  return UI.DICE_ROW_SCALE_MIN + t * (1 - UI.DICE_ROW_SCALE_MIN);
+  const available = contentWidth - computeDiceRowEdgePad(contentWidth) * 2;
+  const fit = available / (DICE.SIZE * GAMEPLAY.ROLL_SIZE);
+  const max = contentWidth >= R.TRAY_WIDE_W ? R.TRAY_BIG_SCALE : 1;
+  return Math.min(max, Math.max(UI.DICE_ROW_SCALE_MIN, fit));
 }
 
 export interface DiceRowLayout {
@@ -28,8 +24,11 @@ export interface DiceRowLayout {
   dieSize: number;
 }
 
-export function computeDiceRowLayout(diceCount: number, contentWidth: number): DiceRowLayout {
-  const scale = computeDiceDisplayScale(contentWidth);
+export function computeDiceRowLayout(
+  diceCount: number,
+  contentWidth: number,
+  scale = computeDiceDisplayScale(contentWidth),
+): DiceRowLayout {
   const edgePad = computeDiceRowEdgePad(contentWidth);
   const dieSize = DICE.SIZE * scale;
   const spacing =
@@ -42,8 +41,8 @@ export function computeDiceRowLayout(diceCount: number, contentWidth: number): D
 }
 
 /** Fit center-to-center spacing for `diceCount` dice within `contentWidth`. */
-export function computeDiceSpacing(diceCount: number, contentWidth: number): number {
-  return computeDiceRowLayout(diceCount, contentWidth).spacing;
+export function computeDiceSpacing(diceCount: number, contentWidth: number, scale?: number): number {
+  return computeDiceRowLayout(diceCount, contentWidth, scale).spacing;
 }
 
 /** Get X positions for a row of count dice centered on contentCX. */
@@ -52,6 +51,16 @@ export function getRowXPositions(count: number, contentCenterX: number, diceSpac
   const totalWidth = (count - 1) * diceSpacing;
   const startX = contentCenterX - totalWidth / 2;
   return Array.from({ length: count }, (_, i) => startX + i * diceSpacing);
+}
+
+export function diceLift(scale: number): number {
+  return Math.min(UI.DICE_LOCKED_LIFT_Y, Math.round(DICE.SIZE * scale * R.PLAY_LIFT_RATIO));
+}
+
+/** On short screens, keep the non-scoring dice inside the space above the held row. */
+export function scoreFillerDrop(scoreY: number, rollY: number, scale: number): number {
+  const clearance = (DICE.SIZE + UI.DICE_ARC_HEIGHT) * scale + R.PLAY_SHORT_KICKER_GAP;
+  return Math.max(0, Math.floor(Math.min(UI.DICE_SCORE_FILLER_DROP_Y, rollY - scoreY - clearance)));
 }
 
 export interface DiceRowBackdropLayout {
@@ -77,18 +86,19 @@ export function computeDiceRowBackdropBounds(config: DiceRowBackdropLayout): Dic
   const { rowY, diceCount, diceSpacing, diceScale, contentCenterX, hasLiftedDice, scoreRowY } = config;
   const dieSize = DICE.SIZE * diceScale;
   const dieHalf = dieSize / 2;
-  const padX = UI.DICE_ROW_BACKDROP_PAD_X;
-  const padY = UI.DICE_ROW_BACKDROP_PAD_Y;
+  const padX = diceScale < 1 ? R.TRAY_MOBILE_PAD : R.TRAY_PAD;
+  const padY = diceScale < 1 ? R.TRAY_LOWER_PHONE_PAD : R.TRAY_LOWER_PAD;
   const arcLift = UI.DICE_ARC_HEIGHT * diceScale;
 
   let upExtent = dieHalf + arcLift + padY;
   if (hasLiftedDice) {
-    upExtent += UI.DICE_LOCKED_LIFT_Y;
+    upExtent += diceLift(diceScale);
   }
   let downExtent = dieHalf + padY;
 
   if (scoreRowY !== undefined) {
-    const scoreDiceBottom = scoreRowY + UI.DICE_SCORE_FILLER_DROP_Y + dieHalf + UI.DICE_ROW_BACKDROP_SCORE_CLEARANCE;
+    const scoreDiceBottom =
+      scoreRowY + scoreFillerDrop(scoreRowY, rowY, diceScale) + dieHalf + UI.DICE_ROW_BACKDROP_SCORE_CLEARANCE;
     const maxUp = rowY - scoreDiceBottom;
     upExtent = Math.min(upExtent, Math.max(dieHalf + padY, maxUp));
   }

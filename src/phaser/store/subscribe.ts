@@ -33,8 +33,17 @@ export function bindStore<TState, TSelected>(
 ): Unsubscribe {
   const { fireImmediately = true, equalityFn } = options;
   const unsubscribe = store.subscribe(selector, listener, { equalityFn, fireImmediately });
-  scene.events.once('shutdown', unsubscribe);
-  return unsubscribe;
+  // Hot reload can destroy a live scene directly. Remove both listeners on manual
+  // teardown too, so relayouts don't keep old component trees alive until shutdown.
+  const events = scene.events;
+  const dispose = () => {
+    events.off('shutdown', dispose);
+    events.off('destroy', dispose);
+    unsubscribe();
+  };
+  events.once('shutdown', dispose);
+  events.once('destroy', dispose);
+  return dispose;
 }
 
 /**

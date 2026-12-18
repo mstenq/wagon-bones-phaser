@@ -1,59 +1,28 @@
-// ─── Shared hint / tooltip segment styling ───
+import { CARD_INK } from '../../../game/Constants';
+import type { HintSegment, HintStyle } from '../../../game/ItemsSystem';
+import type { TrailIcon } from '../trailArt';
 
-import { COLORS, UI } from '../../../game/Constants';
-import type { HintSegment, HintSize } from '../../../game/ItemsSystem';
-import type { SegmentRenderMetrics } from './itemCardTypes';
-
-export const HINT_COLORS: Record<string, { text: string; bg?: number }> = {
-  miles: { text: '#55aaff' },
-  mult: { text: '#ffffff', bg: 0xcc3333 },
-  xmult: { text: '#ffffff', bg: 0xcc3333 },
-  retrigger: { text: '#b266ff' },
-  odds: { text: '#55cc55' },
-  inactive: { text: '#777777' },
-  condition: { text: '#ddaa44' },
-  active: { text: '#55dd55' },
-  money: { text: '#ffd700' },
-  text: { text: '#7b7b7b' },
-  aura_fire: { text: '#ff4500' },
-  aura_arcane: { text: '#00bfff' },
-  aura_holy: { text: '#fffacd' },
+export type SegmentInk = {
+  text: string;
+  bg?: number;
+  icon?: TrailIcon;
 };
 
-/** Tooltip uses larger type and brighter plain text than on-card hints */
-export function tooltipSegmentColors(style: string): { text: string; bg?: number } {
-  const base = HINT_COLORS[style] ?? HINT_COLORS.text;
-  if (style === 'text') return { text: COLORS.TOOLTIP_BODY_TEXT };
-  return base;
-}
-
-const SIZE_SCALE: Record<HintSize, number> = {
-  xs: 0.7,
-  sm: 0.85,
-  md: 1,
+export const HINT_COLORS: Record<HintStyle, SegmentInk> = {
+  money: { text: CARD_INK.MONEY, icon: 'coin' },
+  odds: { text: CARD_INK.ODDS, icon: 'clover' },
+  retrigger: { text: CARD_INK.REPEAT, icon: 'retrigger' },
+  miles: { text: CARD_INK.MILES },
+  mult: { text: CARD_INK.MULT, bg: CARD_INK.MULT_PLATE },
+  xmult: { text: CARD_INK.MULT, bg: CARD_INK.MULT_PLATE },
+  condition: { text: CARD_INK.CONDITION },
+  active: { text: CARD_INK.ACTIVE },
+  inactive: { text: CARD_INK.QUIET },
+  text: { text: CARD_INK.BODY },
+  aura_fire: { text: CARD_INK.FIRE },
+  aura_arcane: { text: CARD_INK.ARCANE },
+  aura_holy: { text: CARD_INK.HOLY },
 };
-
-function getSegmentSize(seg: HintSegment): HintSize {
-  return seg.size ?? 'md';
-}
-
-export function getHintMetrics(seg: HintSegment, scale: number): SegmentRenderMetrics {
-  const segmentScale = SIZE_SCALE[getSegmentSize(seg)];
-  return {
-    fontSize: Math.max(12, Math.round(24 * scale * segmentScale)),
-    padX: Math.max(1, Math.round(3 * scale * segmentScale)),
-    padY: Math.max(1, Math.round(scale * segmentScale)),
-  };
-}
-
-export function getTooltipMetrics(seg: HintSegment): SegmentRenderMetrics {
-  const segmentScale = SIZE_SCALE[getSegmentSize(seg)];
-  return {
-    fontSize: Math.max(10, Math.round(UI.CARD_TOOLTIP_FONT_SIZE * segmentScale)),
-    padX: Math.max(1, Math.round(3 * segmentScale)),
-    padY: Math.max(1, Math.round(segmentScale)),
-  };
-}
 
 export function getAuraHintRow(auraId: string | undefined): HintSegment[] | null {
   if (!auraId) return null;

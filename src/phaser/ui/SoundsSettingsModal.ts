@@ -2,22 +2,19 @@
 // Music and SFX enable toggles with volume sliders; persisted via AudioPreferences.
 
 import { GameObjects, Scene } from 'phaser';
-import { TEXT_COLORS, FONTS } from '../../game/Constants';
+import { UI } from '../../game/Constants';
 import { getAudioPreferences, setAudioPreferences, type AudioPreferences } from '../../game/AudioPreferences';
 import { applyBackgroundMusicPreferences } from '../BackgroundMusic';
-import { Button } from './Button';
+import { inset, trailText } from './trailArt';
 import { SliderControl } from './SliderControl';
 import { TOGGLE_CHECKBOX_HIT, ToggleCheckbox } from './ToggleCheckbox';
-import { bringModalInteractivesToTop, createModalBackButton, createModalShell, finalizeModal } from './modalShell';
+import { settingsPanel } from './settingsPanel';
 
 export interface SoundsSettingsModalOptions {
   onBack: () => void;
 }
 
 export class SoundsSettingsModal extends GameObjects.Container {
-  private musicSlider!: SliderControl;
-  private sfxSlider!: SliderControl;
-
   constructor(
     scene: Scene,
     contentX: number,
@@ -28,110 +25,44 @@ export class SoundsSettingsModal extends GameObjects.Container {
   ) {
     super(scene, 0, 0);
 
-    const { layout, dim, panel, title } = createModalShell(scene, 'Sound Settings', {
-      contentX,
-      width,
-      height,
-      contentY,
-      panelHeight: 430,
-    });
-    const { labelX, controlRight } = layout;
-    const sliderWidth = layout.panelW - 120;
-    const sliderLeft = labelX + 8;
-
-    this.add([dim, panel, title]);
-
+    const C = UI.CABINET;
+    const R = UI.RUN;
+    const region = { contentX, contentY, width, height };
+    const panel = settingsPanel(scene, this, 'Sound Settings', region, C.MIXER_H, options.onBack);
+    const w = panel.width;
+    const low = height < C.MIXER_H + R.GAP;
+    const available = height - 2 * R.COMPACT_PAD - C.OPTIONS_HEAD - C.OPTIONS_FOOT - C.GAP - R.GAP;
+    const rowH = low
+      ? Math.max(UI.FRONTIER.FOOTER_H, Math.min(Math.floor(available / 2), R.TOUCH * 2))
+      : R.TOUCH * 2 + C.GAP * 2;
+    const pad = R.OUTER_PAD;
+    const x = -w / 2 + pad;
     const prefs = getAudioPreferences();
-
-    this.buildSection(scene, {
-      title: 'Background Music',
-      sectionY: layout.panelY + 64,
-      labelX,
-      controlRight,
-      sliderLeft,
-      sliderWidth,
-      prefs,
-      kind: 'music',
-    });
-
-    this.buildSection(scene, {
-      title: 'Sound Effects',
-      sectionY: layout.panelY + 224,
-      labelX,
-      controlRight,
-      sliderLeft,
-      sliderWidth,
-      prefs,
-      kind: 'sfx',
-    });
-
-    const backBtn = createModalBackButton(scene, layout, () => {
-      this.destroy();
-      options.onBack();
-    });
-    this.add(backBtn);
-
-    bringModalInteractivesToTop(this, ToggleCheckbox, SliderControl, Button);
-    finalizeModal(this, scene);
-  }
-
-  private buildSection(
-    scene: Scene,
-    opts: {
-      title: string;
-      sectionY: number;
-      labelX: number;
-      controlRight: number;
-      sliderLeft: number;
-      sliderWidth: number;
-      prefs: AudioPreferences;
-      kind: 'music' | 'sfx';
-    },
-  ): void {
-    const { title, sectionY, labelX, controlRight, sliderLeft, sliderWidth, prefs, kind } = opts;
-    const enabled = kind === 'music' ? prefs.musicEnabled : prefs.sfxEnabled;
-    const volume = kind === 'music' ? prefs.musicVolume : prefs.sfxVolume;
-
-    const header = scene.add.text(labelX, sectionY, title, {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '18px',
-      color: TEXT_COLORS.PRIMARY,
-    });
-    header.setOrigin(0, 0);
-    this.add(header);
-
-    const enabledRowY = sectionY + 34;
-    const enabledLabel = scene.add.text(labelX, enabledRowY, 'Enabled', {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '15px',
-      color: TEXT_COLORS.MUTED,
-    });
-    enabledLabel.setOrigin(0, 0.5);
-    this.add(enabledLabel);
-
-    const checkbox = new ToggleCheckbox(scene, controlRight - TOGGLE_CHECKBOX_HIT / 2, enabledRowY).setChecked(enabled);
-    checkbox.onChange((checked) => {
-      const slider = kind === 'music' ? this.musicSlider : this.sfxSlider;
-      slider.setEnabled(checked);
-      this.updatePref(kind, { enabled: checked });
-    });
-    this.add(checkbox);
-
-    const volumeLabelY = sectionY + 72;
-    const volumeLabel = scene.add.text(labelX, volumeLabelY, 'Volume', {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '15px',
-      color: TEXT_COLORS.MUTED,
-    });
-    volumeLabel.setOrigin(0, 0);
-    this.add(volumeLabel);
-
-    const sliderY = volumeLabelY + 28;
-    const slider = new SliderControl(scene, sliderLeft, sliderY, sliderWidth).setValue(volume).setEnabled(enabled);
-    slider.onChange((value) => this.updatePref(kind, { volume: value }));
-    this.add(slider);
-    if (kind === 'music') this.musicSlider = slider;
-    else this.sfxSlider = slider;
+    const kinds = ['music', 'sfx'] as const;
+    for (const [i, kind] of kinds.entries()) {
+      const top = R.MOBILE_GAP + i * (rowH + C.GAP);
+      const enabled = kind === 'music' ? prefs.musicEnabled : prefs.sfxEnabled;
+      const volume = kind === 'music' ? prefs.musicVolume : prefs.sfxVolume;
+      const title = kind === 'music' ? 'Background Music' : 'Sound Effects';
+      const g = scene.add.graphics();
+      inset(g, -w / 2, top, w, rowH);
+      const controlY = top + rowH / 4;
+      const label = trailText(scene, x, controlY, title, UI.FRONTIER.BODY, {
+        align: 0,
+        maxWidth: w - 2 * pad - R.TOUCH,
+      });
+      const toggle = new ToggleCheckbox(scene, -x - TOGGLE_CHECKBOX_HIT / 2, controlY).setChecked(enabled);
+      const slider = new SliderControl(scene, x + C.THUMB, top + rowH * 0.75, w - 2 * pad - C.SLIDER_PAD)
+        .setValue(volume)
+        .setEnabled(enabled);
+      slider.onChange((value) => this.updatePref(kind, { volume: value }));
+      toggle.onChange((checked) => {
+        slider.setEnabled(checked);
+        this.updatePref(kind, { enabled: checked });
+      });
+      panel.content.add([g, label, slider, toggle]);
+    }
+    panel.setHeight(2 * rowH + C.GAP + R.GAP);
   }
 
   private updatePref(kind: 'music' | 'sfx', change: { enabled?: boolean; volume?: number }): void {

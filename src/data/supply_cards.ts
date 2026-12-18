@@ -5,7 +5,7 @@
 import type { ConsumableUseMode } from './consumableTypes';
 import type { DiceSelectionEffectParams, DiceSelectionEffectType } from '../game/DiceSelectionSystem';
 import type { ItemDisplayContext, RoundHintContext } from '../game/displayContextTypes';
-import { getLoadedDiceMultiplier } from '../game/equipmentUtils';
+import { formatLoadedOddsLabel } from '../game/equipmentUtils';
 import { getTrailGuideById } from './trail_guides';
 import type { HintSegment } from './items';
 
@@ -46,10 +46,9 @@ export interface SupplyCardDef {
 // ─── Supply Card Definitions ───
 
 const segment = (text: string, style: HintSegment['style'] = 'text'): HintSegment => ({ text, style });
-const oddsText = (baseNumerator: number, denominator: number, player: ItemDisplayContext): string => {
-  const oddsNumerator = baseNumerator * getLoadedDiceMultiplier(player.equipment);
-  return `${oddsNumerator} in ${denominator}`;
-};
+const odds = (denominator: number, player: ItemDisplayContext) =>
+  segment(formatLoadedOddsLabel(1, denominator, player.equipment), 'odds');
+
 const supplyCards: SupplyCardDef[] = [
   {
     id: 'coffee_tin',
@@ -162,6 +161,7 @@ const supplyCards: SupplyCardDef[] = [
     useMode: 'any_time',
     shopBuyAndUse: true,
     instantEffect: { type: 'DOUBLE_MONEY', maxGain: 20 },
+    tooltip: () => [[segment('Double your money. Gain up to'), segment('$20', 'money'), segment('.')]],
   },
   {
     id: 'shallow_grave',
@@ -186,7 +186,10 @@ const supplyCards: SupplyCardDef[] = [
     tooltip: (_round, player) => {
       const totalEquipmentValue = player.equipment.reduce((sum, equip) => sum + equip.sellValue, 0);
       const gain = Math.min(totalEquipmentValue, 50);
-      return [[segment(`Current payout: $${gain}`, 'money')], [segment(`cap $50`, 'condition')]];
+      return [
+        [segment('Earn'), segment(`$${gain}`, 'money'), segment('based on the sell value of your equipment.')],
+        [segment('Payout capped at'), segment('$50', 'money'), segment('.')],
+      ];
     },
   },
   {
@@ -240,7 +243,7 @@ const supplyCards: SupplyCardDef[] = [
     description: '1 in 4 chance to bless equipment with aura',
     useMode: 'any_time',
     shopBuyAndUse: true,
-    tooltip: (_round, player) => [[segment(`Current odds: ${oddsText(1, 4, player)}`, 'odds')]],
+    tooltip: (_round, player) => [[odds(4, player), segment('chance to give a random piece of equipment an aura.')]],
   },
   {
     id: 'second_helpings',
@@ -290,14 +293,15 @@ const supplyCards: SupplyCardDef[] = [
     useMode: 'any_time',
     shopBuyAndUse: true,
     tooltip: (_round, player) => [
-      [segment(`Gain $30 odds: ${oddsText(1, 2, player)}`, 'odds')],
-      [segment('Otherwise lose half your money', 'condition')],
+      [odds(2, player), segment('chance to gain'), segment('$30', 'money'), segment('.')],
+      [segment('Otherwise, lose half your money.', 'condition')],
     ],
   },
   {
     id: 'trading_post',
     name: 'Trading Post',
     description: 'Increase sell value of all equipment and consumables by $1',
+    tooltip: () => [[segment('All equipment and consumables sell for'), segment('$1', 'money'), segment('more.')]],
     useMode: 'any_time',
     shopBuyAndUse: true,
   },

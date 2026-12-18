@@ -2,17 +2,18 @@
 // Gameplay toggles; persisted via GameplayPreferences.
 
 import { GameObjects, Scene } from 'phaser';
-import { TEXT_COLORS, FONTS } from '../../game/Constants';
+import { TRAIL, UI } from '../../game/Constants';
 import {
   getGameplayPreferences,
   setGameplayPreferences,
   type GameplayPreferences,
 } from '../../game/GameplayPreferences';
 import { markAllTutorialsSeen, resetAllTutorials } from '../../game/TutorialPreferences';
-import { Button } from './Button';
+import { section, paragraph, cell, sign } from './frontier';
+import { trailText, inset } from './trailArt';
 import { DiceSprite } from './DiceSprite';
 import { TOGGLE_CHECKBOX_HIT, ToggleCheckbox } from './ToggleCheckbox';
-import { bringModalInteractivesToTop, createModalBackButton, createModalShell, finalizeModal } from './modalShell';
+import { settingsPanel } from './settingsPanel';
 
 export interface PreferencesSettingsModalOptions {
   onBack: () => void;
@@ -29,115 +30,74 @@ export class PreferencesSettingsModal extends GameObjects.Container {
   ) {
     super(scene, 0, 0);
 
-    const { layout, dim, panel, title } = createModalShell(scene, 'Preferences', {
-      contentX,
-      width,
-      height,
-      contentY,
-      panelHeight: 500,
-    });
-    const { labelX, controlRight } = layout;
-
-    this.add([dim, panel, title]);
-
+    const C = UI.CABINET;
+    const R = UI.RUN;
+    const panel = settingsPanel(
+      scene,
+      this,
+      'Preferences',
+      { contentX, contentY, width, height },
+      C.PREF_H,
+      options.onBack,
+    );
     const prefs = getGameplayPreferences();
-    const rowY = layout.panelY + 88;
-
-    const autoRollLabel = scene.add.text(labelX, rowY, 'Auto Roll First Hand', {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '16px',
-      color: TEXT_COLORS.PRIMARY,
-    });
-    autoRollLabel.setOrigin(0, 0.5);
-    this.add(autoRollLabel);
-
-    const autoRollHint = scene.add.text(labelX, rowY + 22, 'Roll automatically at round start and each new day', {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '13px',
-      color: TEXT_COLORS.MUTED,
-      wordWrap: { width: layout.panelW - 100 },
-    });
-    autoRollHint.setOrigin(0, 0);
-    this.add(autoRollHint);
-
-    const autoRollCheckbox = new ToggleCheckbox(scene, controlRight - TOGGLE_CHECKBOX_HIT / 2, rowY).setChecked(
-      prefs.autoRollFirstHand,
+    const w = panel.width;
+    let y: number = R.MOBILE_GAP;
+    const rows = [
+      ['autoRollFirstHand', 'Auto Roll First Hand', 'Roll automatically at the start of each day.'],
+      ['stationaryStickers', 'Stationary Dice Stickers', 'Keep stickers in place on the dice.'],
+    ] as const;
+    for (const [key, title, body] of rows) {
+      const x = -w / 2 + C.PAD;
+      const maxW = w - 2 * C.PAD - R.TOUCH;
+      const label = trailText(scene, x, y + UI.FRONTIER.SUBHEAD, title, UI.FRONTIER.BODY, { align: 0, maxWidth: maxW });
+      const hint = paragraph(scene, x, y + UI.PICKER.LEVEL_H, maxW, body, C.SMALL, TRAIL.MUTED, 'left');
+      const h = Math.max(C.SETTING_H, hint.y - y + hint.displayHeight + R.GAP);
+      const tick = new ToggleCheckbox(scene, -x - TOGGLE_CHECKBOX_HIT / 2, y + h / 2).setChecked(prefs[key]);
+      tick.onChange((checked) => this.updatePref({ [key]: checked }));
+      const g = scene.add.graphics();
+      inset(g, -w / 2, y, w, h);
+      panel.content.add([g, label, hint, tick]);
+      y += h + C.GAP;
+    }
+    panel.content.add(section(scene, 0, y + C.RULE / 2, w, 'Tutorial'));
+    y += C.RULE;
+    const bar = { x: -w / 2, y, w, h: R.TOUCH };
+    const status = paragraph(
+      scene,
+      0,
+      y + R.TOUCH + C.PAD,
+      w,
+      'Reset to see the guide again on your next run.',
+      C.SMALL,
+      TRAIL.MUTED,
     );
-    autoRollCheckbox.onChange((checked) => this.updatePref({ autoRollFirstHand: checked }));
-    this.add(autoRollCheckbox);
-
-    const stickerRowY = rowY + 72;
-    const stickerLabel = scene.add.text(labelX, stickerRowY, 'Stationary Dice Stickers', {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '16px',
-      color: TEXT_COLORS.PRIMARY,
-    });
-    stickerLabel.setOrigin(0, 0.5);
-    this.add(stickerLabel);
-
-    const stickerHint = scene.add.text(
-      labelX,
-      stickerRowY + 22,
-      'Keep sticker icons fixed on the die instead of orbiting',
-      {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '13px',
-        color: TEXT_COLORS.MUTED,
-        wordWrap: { width: layout.panelW - 100 },
+    const off = sign(
+      scene,
+      cell(bar, 2, 0, C.GAP),
+      'Disable Tutorial',
+      'dark',
+      () => {
+        markAllTutorialsSeen();
+        status.setText('Tutorial messages hidden.').setColor(TRAIL.GOLD);
       },
+      undefined,
+      C.SMALL,
     );
-    stickerHint.setOrigin(0, 0);
-    this.add(stickerHint);
-
-    const stickerCheckbox = new ToggleCheckbox(scene, controlRight - TOGGLE_CHECKBOX_HIT / 2, stickerRowY).setChecked(
-      prefs.stationaryStickers,
+    const reset = sign(
+      scene,
+      cell(bar, 2, 1, C.GAP),
+      'Reset Tutorial',
+      'secondary',
+      () => {
+        resetAllTutorials();
+        status.setText('The tutorial will return on your next run.').setColor(TRAIL.GREEN);
+      },
+      undefined,
+      C.SMALL,
     );
-    stickerCheckbox.onChange((checked) => this.updatePref({ stationaryStickers: checked }));
-    this.add(stickerCheckbox);
-
-    const tutorialRowY = stickerRowY + 88;
-    const disableTutorialBtn = new Button(scene, layout.panelX + layout.panelW / 2, tutorialRowY, 'Disable Tutorial', {
-      variant: 'secondary',
-      width: layout.panelW - 64,
-      height: 36,
-    });
-    disableTutorialBtn.onClick(() => markAllTutorialsSeen());
-    this.add(disableTutorialBtn);
-
-    const disableHint = scene.add.text(labelX, tutorialRowY + 28, 'Hide all tutorial messages', {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '13px',
-      color: TEXT_COLORS.MUTED,
-    });
-    disableHint.setOrigin(0, 0);
-    this.add(disableHint);
-
-    const resetRowY = tutorialRowY + 64;
-    const resetTutorialBtn = new Button(scene, layout.panelX + layout.panelW / 2, resetRowY, 'Reset Tutorial', {
-      variant: 'secondary',
-      width: layout.panelW - 64,
-      height: 36,
-    });
-    resetTutorialBtn.onClick(() => resetAllTutorials());
-    this.add(resetTutorialBtn);
-
-    const resetHint = scene.add.text(labelX, resetRowY + 28, 'Show tutorial messages again on your next run', {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '13px',
-      color: TEXT_COLORS.MUTED,
-      wordWrap: { width: layout.panelW - 64 },
-    });
-    resetHint.setOrigin(0, 0);
-    this.add(resetHint);
-
-    const backBtn = createModalBackButton(scene, layout, () => {
-      this.destroy();
-      options.onBack();
-    });
-    this.add(backBtn);
-
-    bringModalInteractivesToTop(this, ToggleCheckbox, Button);
-    finalizeModal(this, scene);
+    panel.content.add([status, off, reset]);
+    panel.setHeight(status.y + status.displayHeight + R.MOBILE_GAP);
   }
 
   private updatePref(change: Partial<GameplayPreferences>): void {

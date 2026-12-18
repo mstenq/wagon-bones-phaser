@@ -2,33 +2,18 @@
 // Blocking confirmation before acquiring cursed equipment in shop or booster packs.
 
 import { GameObjects, Scene } from 'phaser';
-import { TEXT_COLORS, FONTS, UI } from '../../game/Constants';
+import { TRAIL, UI } from '../../game/Constants';
 import type { EquipmentInstance } from '../../game/ItemsSystem';
 import { isEquipmentCursed } from '../../game/ItemsSystem';
-import { Button } from './Button';
+import { cell, paragraph, sign } from './frontier';
 import { addModifierBadgeImage } from './ModifierAssets';
 import { computeLayoutMetricsFromScene } from './SceneLayout';
-import {
-  bringModalInteractivesToTop,
-  createModalPanelBlocker,
-  createModalShell,
-  finalizeModal,
-  openRunModalSingleton,
-} from './modalShell';
+import { createModalPanelBlocker, createModalShell, finalizeModal, openRunModalSingleton } from './modalShell';
 
 const MODAL_KEY = 'cursed-acquisition-confirm';
 const MODAL_DEPTH = 2000;
-const PANEL_MAX_WIDTH = 440;
-const PANEL_HEIGHT = 280;
-const BODY_TOP = 100;
-const BODY_SIDE_INSET = 64;
-const BUTTON_H = 34;
-const BUTTON_W = 130;
-const BUTTON_GAP = 16;
-const BUTTON_BOTTOM_OFFSET = 32;
-
-const BODY_TEXT =
-  'This item is Cursed. Once acquired, it cannot be sold, removed, or destroyed — by shop, trail events, consumables, or equipment effects — for the rest of this run.';
+const C = UI.CABINET;
+const BODY_TEXT = 'Cursed equipment stays with you for the rest of the run. You cannot sell, remove or destroy it.';
 
 export function needsCursedAcquisitionConfirm(instance: EquipmentInstance | undefined): boolean {
   return !!instance && isEquipmentCursed(instance);
@@ -55,58 +40,32 @@ export function showCursedAcquisitionConfirmModal(
         width: modalRegion.w,
         height: modalRegion.h,
         contentY: modalRegion.y,
-        panelHeight: PANEL_HEIGHT,
-        panelMaxWidth: PANEL_MAX_WIDTH,
+        panelHeight: C.DANGER_H,
+        panelMaxWidth: C.DANGER_W,
+        panelWidthInset: UI.DIALOG.MARGIN,
       });
-      title.setColor(TEXT_COLORS.ERROR_RED);
+      title.setColor(TRAIL.DANGER);
 
       const panelBlocker = createModalPanelBlocker(scene, layout);
       container.add([dim, panelBlocker, panel, title]);
 
-      const badgeSize = UI.MODIFIER_BADGE_SIZE * 1.4;
-      const badgeContainer = scene.add.container(layout.panelX + layout.panelW / 2, layout.panelY + 70);
-      addModifierBadgeImage(scene, badgeContainer, 'cursed', badgeSize);
-      container.add(badgeContainer);
-
-      const body = scene.add.text(layout.labelX, layout.panelY + BODY_TOP, BODY_TEXT, {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '16px',
-        color: TEXT_COLORS.PRIMARY,
-        wordWrap: { width: layout.panelW - BODY_SIDE_INSET },
-        lineSpacing: 4,
-      });
-      body.setOrigin(0, 0);
-      container.add(body);
-
-      const buttonRowY = layout.panelY + PANEL_HEIGHT - BUTTON_BOTTOM_OFFSET - BUTTON_H / 2;
-      const close = (confirmed: boolean) => {
+      const { panelX: x, panelY: y, panelW: w, panelH: h } = layout;
+      const badge = scene.add.container(x + w / 2, y + C.INTRO_H);
+      addModifierBadgeImage(scene, badge, 'cursed', C.BADGE);
+      const body = paragraph(scene, x + w / 2, y + UI.DIALOG.HEADER_H, w - 2 * C.PAD, BODY_TEXT, C.LABEL);
+      const row = { x: x + C.PAD, y: y + h - C.PAD - UI.RUN.TOUCH, w: w - 2 * C.PAD, h: UI.RUN.TOUCH };
+      const close = (ok: boolean) => {
+        resolve(ok);
         container.destroy();
-        resolve(confirmed);
       };
-
-      const cancelBtn = new Button(
-        scene,
-        layout.panelX + layout.panelW / 2 - BUTTON_W / 2 - BUTTON_GAP / 2,
-        buttonRowY,
-        'Cancel',
-        { variant: 'secondary', width: BUTTON_W, height: BUTTON_H },
-      );
-      cancelBtn.onClick(() => close(false));
-      container.add(cancelBtn);
-
-      const confirmBtn = new Button(
-        scene,
-        layout.panelX + layout.panelW / 2 + BUTTON_W / 2 + BUTTON_GAP / 2,
-        buttonRowY,
-        confirmLabel,
-        { variant: 'danger', width: BUTTON_W, height: BUTTON_H },
-      );
-      confirmBtn.onClick(() => close(true));
-      container.add(confirmBtn);
-
+      container.once('destroy', () => resolve(false));
+      container.add([
+        badge,
+        body,
+        sign(scene, cell(row, 2, 0, C.GAP), 'Cancel', 'dark', () => close(false), undefined, C.LABEL),
+        sign(scene, cell(row, 2, 1, C.GAP), confirmLabel, 'danger', () => close(true), undefined, C.LABEL),
+      ]);
       dim.on('pointerdown', () => close(false));
-
-      bringModalInteractivesToTop(container, Button);
       finalizeModal(container, scene, MODAL_DEPTH);
       return container;
     });

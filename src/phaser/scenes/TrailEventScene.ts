@@ -12,10 +12,13 @@ import type { EquipmentInstance } from '../../game/ItemsSystem';
 import type { Die } from '../../game/types';
 import { resolveEquipmentList } from '../../game/store/resolve';
 import { selectEffectiveDays, selectEffectiveRerolls } from '../../game/store/selectors/runSelectors';
-import { COLORS, TEXT_COLORS, FONTS, TRAIL_EVENT } from '../../game/Constants';
-import { TRAIL_EVENTS_ATLAS_KEY, trailEventAtlasFrame } from '../../game/trailEventAssets';
+import { UI, TRAIL, ANIM, TRAIL_EVENT } from '../../game/Constants';
+import { encounterCard, type EncounterLayout } from './trailEvent/encounter';
+import { prefersReducedMotion } from '../ui/buttonTheme';
 import { Button } from '../ui/Button';
 import { ItemCard } from '../ui/ItemCard';
+import { createModalShell, createModalPanelBlocker } from '../ui/modalShell';
+import { sign } from '../ui/frontier';
 import type { LayoutResult } from '../ui/SceneLayout';
 import { computeLayoutMetrics } from '../ui/SceneLayout';
 import { rngFloat } from '../../game/RunRng';
@@ -35,20 +38,6 @@ import {
   scheduleDiceFireDestroySoundSafetyFade,
   startDiceFireDestroySound,
 } from '../animations/DiceFireDestroyAnimation';
-
-// Category color mapping for event card border
-const CATEGORY_COLORS: Record<string, number> = {
-  positive: 0x44aa44,
-  wagon_damage: 0xaa6633,
-  weather: 0x6688cc,
-  animal: 0x88aa44,
-  bandits: 0xcc4444,
-  navigation: 0x9966cc,
-  water: 0x4488cc,
-  stranger: 0xccaa44,
-  uneventful: 0x888888,
-  demon_hunter: 0x880088,
-};
 
 export class TrailEventScene extends Scene {
   private sidebar!: Sidebar;
@@ -131,7 +120,7 @@ export class TrailEventScene extends Scene {
     }
 
     this.scale.on('resize', this.onResize, this);
-    this.events.on('shutdown', () => {
+    this.events.once('shutdown', () => {
       this.scale.off('resize', this.onResize, this);
       this.resultPanel?.destroy();
       this.resultPanel = null;
@@ -139,7 +128,7 @@ export class TrailEventScene extends Scene {
 
     // Standard layout with sidebar, equip bar, consumable bar, pouch
     const shell = createRunSceneShell(this, {
-      layout: { bgKey: null, felt: true, sidebarTitle: 'TRAIL' },
+      layout: { vista: 7, sidebarTitle: 'TRAIL' },
       consumableReturnScene: 'TrailEvent',
       consumableFailureSound: () => this.safePlaySound('sfx_cancel', { volume: 0.5 }),
     });
@@ -231,108 +220,15 @@ export class TrailEventScene extends Scene {
     });
   }
 
-  private buildEventDisplay(
-    layout: Pick<LayoutResult, 'contentX' | 'contentW' | 'contentCX' | 'contentTop' | 'contentBottom'>,
-  ): void {
-    const { contentW, contentCX, contentTop } = layout;
-    const event = this.currentEvent;
-
-    this.eventContainer = this.add.container(0, 0);
-
-    // ─── Event card panel ───
-    const panelW = Math.min(560, contentW - 40);
-    const panelX = contentCX - panelW / 2;
-    const panelTop = contentTop + 4;
-
-    const categoryColor = CATEGORY_COLORS[event.category] ?? 0x555588;
-
-    // Panel background
-    const panel = this.add.graphics();
-    this.eventContainer.add(panel);
-
-    // Event image from preloaded atlas
-    const atlasFrame = trailEventAtlasFrame(event.id);
-    const trailTexture = this.textures.get(TRAIL_EVENTS_ATLAS_KEY);
-    let imageY = panelTop + 20;
-    let imageHeight = 0;
-
-    if (this.textures.exists(TRAIL_EVENTS_ATLAS_KEY) && trailTexture.has(atlasFrame)) {
-      const img = this.add.image(contentCX, imageY + 80, TRAIL_EVENTS_ATLAS_KEY, atlasFrame);
-      const maxImgW = panelW - 40;
-      const maxImgH = 160;
-      const imgScale = Math.min(maxImgW / img.width, maxImgH / img.height, 1);
-      img.setScale(imgScale);
-      img.setOrigin(0.5, 0.5);
-      imageHeight = img.displayHeight + 16;
-      this.eventContainer.add(img);
-    }
-
-    // Event name
-    const nameY = imageY + imageHeight + 8;
-    const nameText = this.add
-      .text(contentCX, nameY, event.name, {
-        fontFamily: FONTS.HEADING,
-        fontSize: '28px',
-        color: TEXT_COLORS.PRIMARY,
-        stroke: '#000000',
-        strokeThickness: 3,
-        align: 'center',
-      })
-      .setOrigin(0.5, 0);
-    this.eventContainer.add(nameText);
-
-    // Category tag
-    const tagY = nameY + 36;
-    const tagText = this.add
-      .text(contentCX, tagY, event.category.replace(/_/g, ' ').toUpperCase(), {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '11px',
-        color: '#' + categoryColor.toString(16).padStart(6, '0'),
-        align: 'center',
-      })
-      .setOrigin(0.5, 0);
-    this.eventContainer.add(tagText);
-
-    // Description
-    const descY = tagY + 22;
-    const descText = this.add
-      .text(contentCX, descY, event.description, {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '16px',
-        color: TEXT_COLORS.SECONDARY,
-        align: 'center',
-        wordWrap: { width: panelW - 60 },
-        lineSpacing: 4,
-      })
-      .setOrigin(0.5, 0);
-    this.eventContainer.add(descText);
-
-    // ─── Choice buttons ───
-    const choicesY = descY + descText.height + 28;
-    const availableChoices = gameFacade.trail.getAvailableChoices(event);
-
-    this.choiceButtons = [];
-    for (let i = 0; i < availableChoices.length; i++) {
-      const choice = availableChoices[i];
-      const btnY = choicesY + i * 56;
-      const btnW = Math.min(380, panelW - 60);
-      const btn = new Button(this, contentCX, btnY, choice.label, { variant: 'primary', width: btnW });
-      btn.onClick(() => this.onChoiceSelected(choice));
-      this.choiceButtons.push(btn);
-      this.eventContainer.add(btn);
-    }
-
-    // Finalize panel height
-    const lastBtnY = choicesY + (availableChoices.length - 1) * 56;
-    const panelH = lastBtnY - panelTop + 60;
-    panel.clear();
-    panel.fillStyle(COLORS.BG_PANEL, 0.95);
-    panel.fillRoundedRect(panelX, panelTop, panelW, panelH, 12);
-    panel.lineStyle(2, categoryColor, 0.8);
-    panel.strokeRoundedRect(panelX, panelTop, panelW, panelH, 12);
+  private buildEventDisplay(layout: EncounterLayout) {
+    const choices = gameFacade.trail.getAvailableChoices(this.currentEvent);
+    const card = encounterCard(this, layout, this.currentEvent, choices, (choice) => this.onChoiceSelected(choice));
+    this.eventContainer = card.root;
+    this.choiceButtons = card.buttons;
   }
 
   private onChoiceSelected(choice: TrailEventChoice): void {
+    if (this.resolved) return;
     const run = getRunState();
     const diceIdsBefore = new Set(run.dice.map((d) => d.id));
     const diceBefore = run.dice;
@@ -389,12 +285,9 @@ export class TrailEventScene extends Scene {
     this.tweens.add({
       targets: this.eventContainer,
       alpha: 0,
-      duration: 250,
+      duration: prefersReducedMotion() ? 0 : ANIM.PANEL_FADE,
       ease: 'Power2',
       onComplete: () => {
-        for (const btn of this.choiceButtons) {
-          btn.destroy();
-        }
         this.choiceButtons = [];
         this.eventContainer?.destroy();
         this.eventContainer = null;
@@ -431,7 +324,6 @@ export class TrailEventScene extends Scene {
     options?: { restored?: boolean },
   ): void {
     const layout = this.shellLayout ?? this.getContentLayout();
-    const categoryColor = CATEGORY_COLORS[this.currentEvent.category] ?? 0x555588;
 
     this.resultPanel?.destroy();
     this.resultPanel = new TrailEventResultPanel({
@@ -439,8 +331,7 @@ export class TrailEventScene extends Scene {
       shellLayout: this.shellLayout,
       formatEffect: (effect, negated, enhancedCount, equipCount) =>
         this.formatEffect(effect, negated, enhancedCount, equipCount),
-      showEquipmentPicker: (count, cx, y, ownedBefore, onComplete) =>
-        this.showEquipmentPicker(count, cx, y, ownedBefore, onComplete),
+      showEquipmentPicker: (count, ownedBefore, onComplete) => this.showEquipmentPicker(count, ownedBefore, onComplete),
       animateDiceLoss: (dice, cx, cy) => this.animateDiceLoss(dice, cx, cy),
       playSound: (key) => this.safePlaySound(key),
       onProceed: () => this.proceedToNextScene(),
@@ -454,7 +345,7 @@ export class TrailEventScene extends Scene {
       lostDice,
       enhancedDiceBeforeCount,
       equipmentBeforeResolve,
-      categoryColor,
+      sacrifices: getSceneState().trailEvent?.resolvedDisplay?.sacrificedEquipmentIds ?? [],
       restored: options?.restored,
     });
 
@@ -465,118 +356,97 @@ export class TrailEventScene extends Scene {
     });
   }
 
-  private showEquipmentPicker(
-    count: number,
-    cx: number,
-    y: number,
-    equipmentOwnedBeforeChoice: EquipmentInstance[],
-    onComplete: () => void,
-  ): void {
-    let remaining = count;
-    const equipment = resolveEquipmentList();
-    const eligible = filterEquipmentEligibleForTrailSacrifice(equipmentOwnedBeforeChoice, equipment);
-    const initialSacrificable = eligible.filter((e) => !gameFacade.trail.isEquipmentCursed(e)).length;
-    remaining = Math.min(count, initialSacrificable);
-
-    if (remaining === 0) {
+  private showEquipmentPicker(count: number, owned: EquipmentInstance[], onComplete: () => void) {
+    const existing = getSceneState().trailEvent?.resolvedDisplay?.sacrificedEquipmentIds ?? [];
+    const gear = resolveEquipmentList();
+    const eligible = filterEquipmentEligibleForTrailSacrifice(owned, gear).slice(
+      0,
+      Math.max(0, owned.length - existing.length),
+    );
+    const cards = eligible
+      .map((instance, index) => ({ instance, index }))
+      .filter(({ instance }) => !gameFacade.trail.isEquipmentCursed(instance));
+    if (!cards.length || existing.length >= count) {
       onComplete();
       return;
     }
-
-    const promptText = this.add
-      .text(cx, y, `Choose ${remaining} equipment to sacrifice:`, {
-        fontFamily: FONTS.HEADING,
-        fontSize: '16px',
-        color: TEXT_COLORS.ERROR_RED,
-        align: 'center',
-      })
-      .setOrigin(0.5, 0);
-
-    const cardContainer = this.add.container(0, 0);
-    const cardScale = 0.7;
-    const spacing = 130;
-
-    const buildCards = () => {
-      cardContainer.removeAll(true);
-      const currentEquipment = resolveEquipmentList();
-      const eligibleEquipment = filterEquipmentEligibleForTrailSacrifice(equipmentOwnedBeforeChoice, currentEquipment);
-      const eligibleSet = new Set(eligibleEquipment);
-      const sacrificableIndices = currentEquipment
-        .map((e, idx) => (eligibleSet.has(e) && !gameFacade.trail.isEquipmentCursed(e) ? idx : -1))
-        .filter((idx) => idx >= 0);
-
-      if (sacrificableIndices.length === 0 || remaining === 0) {
-        promptText.destroy();
-        cardContainer.destroy();
-        onComplete();
-        return;
-      }
-
-      promptText.setText(`Choose ${remaining} equipment to sacrifice:`);
-
-      const totalW = (sacrificableIndices.length - 1) * spacing;
-      const startX = cx - totalW / 2;
-
-      for (let slot = 0; slot < sacrificableIndices.length; slot++) {
-        const equipIndex = sacrificableIndices[slot]!;
-        const equipItem = currentEquipment[equipIndex]!;
-        const card = new ItemCard(this, startX + slot * spacing, y + 110, equipItem.def, {
-          mode: 'compact',
-          cardScale,
-          equipment: equipItem,
-        });
-        card.setTooltipContext(null, null);
-        card.setDepth(200);
-
-        card.on('pointerover', () => {
-          card.setScale(cardScale * 1.1);
-        });
-        card.on('pointerout', () => {
-          card.setScale(cardScale);
-        });
-
-        card.on('pointerdown', () => {
-          if (equipIndex >= 0) {
-            gameFacade.trail.destroyEquipment(equipIndex);
-          }
-          remaining--;
-
-          this.tweens.add({
-            targets: card,
-            alpha: 0,
-            scaleX: 0,
-            scaleY: 0,
-            duration: 300,
-            ease: 'Power2',
-            onComplete: () => {
-              this.safePlaySound('sfx_explosion');
-
-              if (remaining <= 0) {
-                promptText.destroy();
-                cardContainer.destroy();
-                onComplete();
-              } else {
-                buildCards();
-              }
-            },
-          });
-        });
-
-        cardContainer.add(card);
-      }
-    };
-
-    buildCards();
+    const { width, height } = this.scale;
+    const E = UI.ENCOUNTER;
+    const R = UI.RUN;
+    const { panel, dim, layout, title } = createModalShell(this, 'Choose a sacrifice', {
+      contentX: 0,
+      width,
+      height,
+      panelMaxWidth: E.PICKER_MAX,
+      panelWidthInset: 2 * R.COMPACT_PAD,
+      panelHeight: Math.min(E.PICKER_H, height - 2 * R.COMPACT_PAD),
+    });
+    const root = this.add
+      .container(0, 0, [dim, createModalPanelBlocker(this, layout), panel, title])
+      .setDepth(UI.MODAL_DEPTH);
+    const areaW = layout.panelW - 2 * R.OUTER_PAD;
+    const gap = R.MOBILE_GAP;
+    const scale = Math.min(E.PICKER_CARD / UI.CARD_H, (areaW - gap * (cards.length - 1)) / cards.length / UI.CARD_W);
+    const pitch = UI.CARD_W * scale + gap;
+    const cx = width / 2;
+    const buttonW = Math.min(UI.RESULTS.BUTTON_W, areaW);
+    const buttonY = layout.panelY + layout.panelH - R.TOUCH - R.OUTER_PAD;
+    const cardY = (layout.panelY + E.PICKER_CAPTION + buttonY) / 2;
+    let selected: ItemCard | null = null;
+    let index = -1;
+    const button = sign(
+      this,
+      { x: cx - buttonW / 2, y: buttonY, w: buttonW, h: R.TOUCH },
+      'Sacrifice',
+      'danger',
+      () => {
+        if (!selected || index < 0) return;
+        const id = selected.def.id;
+        button.setEnabled(false);
+        gameFacade.trail.destroyEquipment(index);
+        const display = getSceneState().trailEvent?.resolvedDisplay;
+        if (display) {
+          sceneActions.patchTrailEvent({ resolvedDisplay: { ...display, sacrificedEquipmentIds: [...existing, id] } });
+          flushAutoSave();
+        }
+        root.destroy();
+        this.safePlaySound('sfx_explosion');
+        if (existing.length + 1 < count) this.showEquipmentPicker(count, owned, onComplete);
+        else if (this.shellLayout) this.rebuildResolvedResult(this.shellLayout);
+        else onComplete();
+      },
+      undefined,
+      UI.FRONTIER.BODY,
+    ).setEnabled(false);
+    root.add(button);
+    for (const [i, { instance, index: slot }] of cards.entries()) {
+      const card = new ItemCard(this, cx + (i - (cards.length - 1) / 2) * pitch, cardY, instance.def, {
+        mode: 'compact',
+        cardScale: scale,
+        equipment: instance,
+      });
+      root.add(card);
+      card.on('pointerup', () => {
+        if (selected) selected.setY(cardY).setAngle(0);
+        index = slot;
+        selected = card.setY(cardY - gap).setAngle(-3);
+        button.setText('Sacrifice ' + instance.def.name).setEnabled(true);
+      });
+    }
   }
 
   private animateDiceLoss(lostDice: Die[], cx: number, cy: number): void {
+    if (prefersReducedMotion()) return;
     const diceToShow = lostDice.slice(0, 5);
     if (diceToShow.length === 0) return;
 
-    const scale = 0.95;
-    const spacing = 118;
-    const firstDelayMs = 200;
-    const staggerMs = 150;
+    const spacing = Math.min(
+      UI.ENCOUNTER.DIE_CELL,
+      (this.shellLayout?.contentW ?? this.scale.width) / diceToShow.length,
+    );
+    const scale = Math.min(0.95, spacing / UI.ENCOUNTER.DIE_CELL);
+    const firstDelayMs = ANIM.LOSS_DELAY;
+    const staggerMs = ANIM.LOSS_STAGGER;
     const fireSound = startDiceFireDestroySound(this, 1.2);
     scheduleDiceFireDestroySoundSafetyFade(
       this,
@@ -612,8 +482,8 @@ export class TrailEventScene extends Scene {
     equipmentBeforeCount?: number,
   ): { text: string; color: string; negative: boolean } | null {
     const negative = gameFacade.trail.isNegativeEffect(effect);
-    let color = negative ? TEXT_COLORS.ERROR_RED : TEXT_COLORS.SCORE_GREEN;
-    if (negated) color = TEXT_COLORS.MUTED;
+    let color: string = negative ? TRAIL.DANGER : TRAIL.GREEN;
+    if (negated) color = TRAIL.MUTED;
 
     let text = '';
     switch (effect.type) {
@@ -643,7 +513,7 @@ export class TrailEventScene extends Scene {
         if (available === 0 && !negated) {
           const lostAmount = (effect.count ?? 1) * TRAIL_EVENT.AMOUNT_PER_MISSING_DIE;
           text = `No enhanced dice to sacrifice. Lost $${lostAmount} instead.`;
-          color = TEXT_COLORS.ERROR_RED;
+          color = TRAIL.DANGER;
         } else {
           const lost = Math.min(effect.count ?? 0, available);
           text = `Lost ${lost} enhanced dice from pouch`;
@@ -678,7 +548,7 @@ export class TrailEventScene extends Scene {
         text = 'Shop skipped this round!';
         break;
       case 'DESTROY_EQUIPMENT':
-        text = 'An equipment was destroyed!';
+        text = 'A piece of equipment was destroyed.';
         break;
       case 'ADD_AURA_TO_RANDOM_DICE':
         text = `Added ${effect.aura} aura to a die`;
@@ -687,7 +557,9 @@ export class TrailEventScene extends Scene {
         const isGhostReward = effect.aura === 'ghost';
         const equipNow = resolveEquipmentList().length;
         const substitutedDie = !isGhostReward && equipmentBeforeCount !== undefined && equipNow <= equipmentBeforeCount;
-        text = substitutedDie ? 'Inventory full — gained a random enhanced die instead!' : 'Gained a random equipment!';
+        text = substitutedDie
+          ? 'Inventory full — gained a random enhanced die instead!'
+          : 'Gained a random piece of equipment.';
         break;
       }
       case 'GAIN_TRAIL_GUIDES':
@@ -712,18 +584,18 @@ export class TrailEventScene extends Scene {
         if ((equipmentBeforeCount ?? 0) === 0 && !negated) {
           const lostAmount = (effect.count ?? 1) * TRAIL_EVENT.AMOUNT_PER_MISSING_EQUIP;
           text = `No equipment to sacrifice. Lost $${lostAmount} instead.`;
-          color = TEXT_COLORS.ERROR_RED;
+          color = TRAIL.DANGER;
         } else {
-          text = 'Must choose equipment to lose';
+          text = 'Sacrifice a piece of equipment.';
         }
         break;
       case 'LOSE_RANDOM_EQUIPMENT':
         if ((equipmentBeforeCount ?? 0) === 0 && !negated) {
           const lostAmount = (effect.count ?? 1) * TRAIL_EVENT.AMOUNT_PER_MISSING_EQUIP;
           text = `No equipment to sacrifice. Lost $${lostAmount} instead.`;
-          color = TEXT_COLORS.ERROR_RED;
+          color = TRAIL.DANGER;
         } else {
-          text = 'Lost a random equipment!';
+          text = 'Lost a random piece of equipment.';
         }
         break;
       case 'LOSE_MONEY_PER_DAY':
@@ -763,6 +635,8 @@ export class TrailEventScene extends Scene {
     this.resolvedContinueBtn = new Button(this, layout.contentCX, layout.contentBottom - 28, 'Continue', {
       variant: 'primary',
       width: 200,
+      trail: true,
+      height: UI.RUN.TOUCH,
     });
     this.resolvedContinueBtn.onClick(() => this.proceedToNextScene());
   }

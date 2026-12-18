@@ -4,21 +4,23 @@ import { gameFacade } from '../../../game/facade';
 import { filterEquipmentEligibleForTrailSacrifice } from '../../../game/TrailEventsSystem';
 import type { EquipmentInstance } from '../../../game/ItemsSystem';
 import type { Die } from '../../../game/types';
+import { getEquipmentDefById } from '../../../game/equipmentCatalog';
 import { resolveEquipmentList } from '../../../game/store/resolve';
-import { COLORS, DICE, TEXT_COLORS, FONTS, UI } from '../../../game/Constants';
+import { ANIM, DICE, TRAIL, UI } from '../../../game/Constants';
 import { Button } from '../../ui/Button';
 import { DiceSprite } from '../../ui/DiceSprite';
 import { getDiceGroupDisplayLabel, groupDiceByVisualIdentity } from '../../ui/diceGrouping';
 import type { LayoutResult } from '../../ui/SceneLayout';
+import { encounterArea } from './encounter';
+import { centerX, centerY, frame, heading, paragraph, printImage, sign } from '../../ui/frontier';
+import { trailText } from '../../ui/trailArt';
+import { prefersReducedMotion } from '../../ui/buttonTheme';
+import { createScrollableViewport, type ScrollableViewportHandle } from '../../ui/ScrollableViewport';
+import { TRAIL_EVENTS_ATLAS_KEY, trailEventAtlasFrame } from '../../../game/trailEventAssets';
 
-const DICE_PREVIEW_SCALE = 0.95;
-const DICE_GROUP_SPACING = 118;
-const DICE_PREVIEW_ROW_HEIGHT = 128;
-const RESULT_PANEL_PAD_X = 28;
-const RESULT_PANEL_PAD_TOP = 28;
-const RESULT_PANEL_PAD_BOTTOM = 24;
-const RESULT_CONTINUE_SLOT_H = 56;
-const DICE_EFFECT_GAP = 28;
+const E = UI.ENCOUNTER;
+const R = UI.RUN;
+const F = UI.FRONTIER;
 
 export type TrailEventEffectLine = { text: string; color: string; negative: boolean };
 
@@ -31,13 +33,7 @@ export type TrailEventResultPanelDeps = {
     enhancedDiceBeforeCount?: number,
     equipmentBeforeCount?: number,
   ) => TrailEventEffectLine | null;
-  showEquipmentPicker: (
-    count: number,
-    cx: number,
-    y: number,
-    equipmentOwnedBeforeChoice: EquipmentInstance[],
-    onComplete: () => void,
-  ) => void;
+  showEquipmentPicker: (count: number, equipmentOwnedBeforeChoice: EquipmentInstance[], onComplete: () => void) => void;
   animateDiceLoss: (lostDice: Die[], cx: number, cy: number) => void;
   playSound: (key: string) => void;
   onProceed: () => void;
@@ -56,14 +52,14 @@ export type TrailEventResultShowOptions = {
   lostDice: Die[];
   enhancedDiceBeforeCount: number;
   equipmentBeforeResolve: EquipmentInstance[];
-  categoryColor: number;
+  sacrifices: string[];
   /** Reload after resolve — skip entry/loss animations and show panel immediately. */
   restored?: boolean;
 };
 
 export class TrailEventResultPanel {
   private container: Phaser.GameObjects.Container | null = null;
-  private panelTop = 0;
+  private viewport?: ScrollableViewportHandle;
   private continueBtn: Button | null = null;
   private continueInProgress = false;
   private gainedDiceFlyTargets: GainedDiceFlyTarget[] = [];
@@ -71,6 +67,8 @@ export class TrailEventResultPanel {
   constructor(private readonly deps: TrailEventResultPanelDeps) {}
 
   destroy(): void {
+    this.viewport?.destroy();
+    this.viewport = undefined;
     this.continueBtn?.destroy();
     this.continueBtn = null;
     this.gainedDiceFlyTargets = [];
@@ -91,17 +89,22 @@ export class TrailEventResultPanel {
       lostDice,
       enhancedDiceBeforeCount,
       equipmentBeforeResolve,
-      categoryColor,
+      sacrifices,
       restored = false,
     } = options;
     const equipmentBeforeCount = equipmentBeforeResolve.length;
-    const { contentCX, contentTop, contentBottom, contentW } = layout;
-    const contentMidY = (contentTop + contentBottom) / 2;
-    const panelW = Math.min(480, contentW - 48);
-
-    this.container = scene.add.container(contentCX, 0);
-    this.container.setAlpha(0);
-
+    const room = encounterArea(layout);
+    const root = scene.add.container();
+    this.container = root;
+    const compact = room.h < E.SHORT_H;
+    const split = room.w >= E.WIDE && room.h >= E.SPLIT_H;
+    const animated = !restored && !prefersReducedMotion();
+    const pad = compact ? R.COMPACT_PAD : E.RESULT_PAD;
+    const gap = compact ? F.RIM : E.EFFECT_GAP;
+    const width = Math.min(room.w, split ? E.MAX_W : E.DETAIL_W);
+    const bodyW = split ? Math.round(width * E.CONTENT_FRACTION) : width;
+    const textW = bodyW - pad * 2 - R.GAP;
+    const lineSize = compact ? F.SMALL : F.BODY;
     const equipment = resolveEquipmentList();
     const shieldEquip = equipment.find((e) => e.def.id === 'saint_elmos_shield');
     const repairKitEquip = gameFacade.trail.findTrailRepairKit();
@@ -111,248 +114,168 @@ export class TrailEventResultPanel {
     for (const effect of result.effects) {
       const negated = gameFacade.trail.isNegativeEffect(effect) && negatesNegatives;
       const line = this.deps.formatEffect(effect, negated, enhancedDiceBeforeCount, equipmentBeforeCount);
-      if (line) effectLines.push(line);
+      if (!line) continue;
+      if (effect.type === 'LOSE_EQUIPMENT_CHOICE' && sacrifices.length) {
+        const names = sacrifices.map((id) => getEquipmentDefById(id)?.name ?? 'equipment');
+        line.text = 'Sacrificed ' + names.join(', ') + '.';
+      }
+      effectLines.push(line);
     }
     if (effectLines.length === 0) {
-      effectLines.push({ text: 'Nothing happens.', color: TEXT_COLORS.MUTED, negative: false });
+      effectLines.push({ text: 'Nothing happens.', color: TRAIL.MUTED, negative: false });
     }
-
-    let y = RESULT_PANEL_PAD_TOP;
-
-    const eventNameText = scene.add
-      .text(0, y, event.name, {
-        fontFamily: FONTS.HEADING,
-        fontSize: '24px',
-        color: TEXT_COLORS.PRIMARY,
-        align: 'center',
-        stroke: '#000000',
-        strokeThickness: 2,
-      })
-      .setOrigin(0.5, 0);
-    this.container.add(eventNameText);
-    y += 34;
 
     const hadNegatedNegative = result.effects.some((e) => gameFacade.trail.isNegativeEffect(e) && negatesNegatives);
     let protectionText: string | null = null;
     if (hadNegatedNegative) {
       if (result.negationSource === 'omen_stone') {
-        protectionText = '✨ Good Omen prevents the bad outcome! ✨';
+        protectionText = 'Good Omen prevents the bad outcome!';
       } else if (result.negationSource === 'saint_elmos_shield' && shieldEquip) {
-        protectionText = `✨ ${shieldEquip.def.name} protects you! ✨`;
+        protectionText = `${shieldEquip.def.name} protects you!`;
       } else if (result.negationSource === 'trail_repair_kit' && repairKitEquip) {
         const xm = repairKitEquip.state.xMult ?? 1;
-        protectionText = `🔧 ${repairKitEquip.def.name} patches the trail (x${xm.toFixed(2)})`;
+        protectionText = `${repairKitEquip.def.name} patches the trail (x${xm.toFixed(2)})`;
       }
     }
-    if (protectionText) {
-      const provText = scene.add
-        .text(0, y, protectionText, {
-          fontFamily: FONTS.HEADING,
-          fontSize: '15px',
-          color: TEXT_COLORS.GOLD,
-          align: 'center',
-          wordWrap: { width: panelW - RESULT_PANEL_PAD_X * 2 },
-        })
-        .setOrigin(0.5, 0);
-      this.container.add(provText);
-      y += provText.height + 10;
-    }
-
-    if (result.message) {
-      const msgText = scene.add
-        .text(0, y, `"${result.message}"`, {
-          fontFamily: FONTS.PRIMARY,
-          fontSize: '16px',
-          fontStyle: 'italic',
-          color: TEXT_COLORS.SECONDARY,
-          align: 'center',
-          stroke: '#000000',
-          strokeThickness: 2,
-          wordWrap: { width: panelW - RESULT_PANEL_PAD_X * 2 },
-        })
-        .setOrigin(0.5, 0);
-      this.container.add(msgText);
-      y += msgText.height + 14;
-    }
-
-    for (let i = 0; i < effectLines.length; i++) {
-      const line = effectLines[i]!;
-      const txt = scene.add
-        .text(0, y, line.text, {
-          fontFamily: FONTS.PRIMARY,
-          fontSize: '16px',
-          color: line.color,
-          align: 'center',
-          stroke: '#000000',
-          strokeThickness: 2,
-        })
-        .setOrigin(0.5, 0);
-
-      if (line.negative && !negatesNegatives) {
+    const body = scene.add.container();
+    let y = 0;
+    const textLine = (text: string, color: string, shake = false) => {
+      const line = paragraph(scene, 0, y, textW, text, lineSize, color);
+      body.add(line);
+      y += line.displayHeight + gap;
+      if (shake && animated)
         scene.tweens.add({
-          targets: txt,
-          x: txt.x + 3,
-          duration: 50,
+          targets: line,
+          x: F.RIM,
+          duration: ANIM.RECEIPT_STAGGER,
           yoyo: true,
-          repeat: 3,
-          delay: 300 + i * 150,
+          repeat: 2,
+          delay: ANIM.RESULT_OPEN,
         });
-      }
-
-      this.container.add(txt);
-      y += 28;
+    };
+    if (protectionText) textLine(protectionText, TRAIL.GOLD);
+    if (result.message) textLine(result.message, TRAIL.TEXT);
+    for (const line of effectLines) textLine(line.text, line.color, line.negative && !negatesNegatives);
+    y = this.renderDice(body, gainedDice, y, textW, compact, animated);
+    const titleH = compact ? F.ROW : E.TITLE_H;
+    const navH = R.TOUCH + gap;
+    const fixed = titleH + navH + pad * 2 + gap;
+    const contentH = y + fixed;
+    const maxHeight = Math.min(room.h, split ? E.WIDE_H : E.DETAIL_H);
+    const artH = split ? 0 : Math.max(0, Math.min(E.ART_H, maxHeight - contentH));
+    const hasArt = split || artH >= E.MINI_HEADER_H;
+    const headerArt = hasArt ? artH : 0;
+    const h = split ? maxHeight : Math.min(maxHeight, contentH + headerArt);
+    const x = Math.round(centerX(room) - width / 2),
+      top = Math.round(centerY(room) - h / 2);
+    const cx = Math.round(x + width - bodyW / 2);
+    root.add(frame(scene.add.graphics(), { x, y: top, w: width, h }, TRAIL.WALNUT, TRAIL.BRASS, false));
+    const asset = trailEventAtlasFrame(event.id);
+    if (hasArt && scene.textures.get(TRAIL_EVENTS_ATLAS_KEY).has(asset)) {
+      const a = {
+        x: x + E.ART_PAD,
+        y: top + E.ART_PAD,
+        w: (split ? width - bodyW : width) - 2 * E.ART_PAD,
+        h: (split ? h : headerArt) - 2 * E.ART_PAD,
+      };
+      root.add(printImage(scene.add.image(0, 0, TRAIL_EVENTS_ATLAS_KEY, asset), a));
     }
-
-    const diceStartLocalY = y + DICE_EFFECT_GAP;
-    const diceSectionH = this.estimateDicePreviewHeight(gainedDice);
-    if (diceSectionH > 0) {
-      y = diceStartLocalY + diceSectionH + RESULT_PANEL_PAD_BOTTOM;
-    } else {
-      y += RESULT_PANEL_PAD_BOTTOM;
-    }
-
-    const panelH = y + RESULT_CONTINUE_SLOT_H;
-    this.panelTop = contentMidY - panelH / 2;
-    this.container.y = this.panelTop;
-
-    const panel = scene.add.graphics();
-    panel.fillStyle(COLORS.BG_PANEL, 0.95);
-    panel.fillRoundedRect(-panelW / 2, 0, panelW, panelH, 12);
-    panel.lineStyle(2, categoryColor, 0.75);
-    panel.strokeRoundedRect(-panelW / 2, 0, panelW, panelH, 12);
-    this.container.addAt(panel, 0);
-
-    this.renderGainedDicePreview(gainedDice, diceStartLocalY, restored);
-    if (!restored && lostDice.length > 0) {
-      this.deps.animateDiceLoss(lostDice, contentCX, contentMidY);
-    }
-
-    if (restored) {
-      this.container.setAlpha(1);
-    } else {
-      scene.tweens.add({
-        targets: this.container,
-        alpha: 1,
-        duration: 400,
-        ease: 'Power2',
+    const lineH = Math.min(y, h - fixed - headerArt);
+    const excess = Math.max(0, h - fixed - y - headerArt);
+    const titleY = top + headerArt + pad + excess / 2;
+    root.add(heading(scene, cx, titleY + titleH / 2, textW, event.name, compact ? F.SUBHEAD : E.TITLE, TRAIL.GOLD));
+    const bodyY = titleY + titleH + gap;
+    if (y > lineH) {
+      this.viewport = createScrollableViewport({
+        scene,
+        x: cx - (textW + R.GAP) / 2,
+        y: bodyY,
+        width: textW + R.GAP,
+        height: lineH,
+        indicator: true,
       });
+      this.viewport.setContentHeight(y);
+      this.viewport.content.add(body);
+      root.add(this.viewport.root);
+    } else root.add(body.setPosition(cx, bodyY));
 
-      const hasNegative = result.effects.some((e) => gameFacade.trail.isNegativeEffect(e));
-      const hasPositive = result.effects.some((e) => !gameFacade.trail.isNegativeEffect(e));
-      if (hasNegative && !negatesNegatives) {
-        this.deps.playSound('sfx_negative');
-      } else if (hasPositive) {
-        this.deps.playSound('sfx_coin');
-      }
+    if (!restored) {
+      if (lostDice.length) this.deps.animateDiceLoss(lostDice, centerX(room), centerY(room));
+      const negative = result.effects.some((e) => gameFacade.trail.isNegativeEffect(e));
+      if (negative && !negatesNegatives) this.deps.playSound('sfx_negative');
+      else if (result.effects.some((e) => !gameFacade.trail.isNegativeEffect(e))) this.deps.playSound('sfx_coin');
     }
+    if (animated) scene.tweens.add({ targets: root.setAlpha(0), alpha: 1, duration: ANIM.RESULT_OPEN, ease: 'Power2' });
 
-    const loseEquipEffect = result.effects.find(
-      (e) => e.type === 'LOSE_EQUIPMENT_CHOICE' && !(gameFacade.trail.isNegativeEffect(e) && negatesNegatives),
+    const loss = result.effects.find((e) => e.type === 'LOSE_EQUIPMENT_CHOICE' && !negatesNegatives);
+    const eligible = filterEquipmentEligibleForTrailSacrifice(equipmentBeforeResolve, equipment).some(
+      (e) => !gameFacade.trail.isEquipmentCursed(e),
     );
-    const eligibleForSacrifice = filterEquipmentEligibleForTrailSacrifice(equipmentBeforeResolve, equipment);
-    const sacrificableCount = eligibleForSacrifice.filter((e) => !gameFacade.trail.isEquipmentCursed(e)).length;
-    const needsEquipChoice = loseEquipEffect && sacrificableCount > 0;
-    const continueY = this.panelTop + panelH - 30;
-
     const showContinue = () => {
-      this.continueBtn = new Button(scene, contentCX, continueY, 'Continue', { variant: 'primary', width: 220 });
-      this.continueBtn.onClick(() => this.onContinue());
+      if (!this.container?.scene) return;
+      const w = Math.min(UI.RESULTS.BUTTON_W, bodyW - 2 * pad);
+      this.continueBtn = sign(
+        scene,
+        { x: cx - w / 2, y: top + h - pad - R.TOUCH, w, h: R.TOUCH },
+        'Continue',
+        'primary',
+        () => this.onContinue(),
+        'arrow',
+      );
     };
-
-    const showContinueFlow = () => {
-      if (needsEquipChoice) {
-        const pickerY = Math.min(this.panelTop + panelH + 16, contentBottom - 180);
-        this.deps.showEquipmentPicker(
-          loseEquipEffect.count ?? 1,
-          contentCX,
-          pickerY,
-          equipmentBeforeResolve,
-          showContinue,
-        );
-      } else {
-        showContinue();
-      }
+    const ready = () => {
+      if (!this.container?.scene) return;
+      if (loss && eligible && sacrifices.length < (loss.count ?? 1))
+        this.deps.showEquipmentPicker(loss.count ?? 1, equipmentBeforeResolve, showContinue);
+      else showContinue();
     };
-
-    if (restored) {
-      showContinueFlow();
-    } else {
-      scene.time.delayedCall(800, showContinueFlow);
-    }
+    if (animated) scene.time.delayedCall(ANIM.RESULT_CONTINUE, ready);
+    else ready();
   }
 
-  private estimateDicePreviewHeight(gainedDice: Die[]): number {
-    if (gainedDice.length === 0) return 0;
-    const groups = groupDiceByVisualIdentity(gainedDice);
-    const maxCols = 4;
-    const rows = Math.ceil(groups.length / maxCols);
-    const dieRadius = (DICE.SIZE * DICE_PREVIEW_SCALE) / 2;
-    const topInset = dieRadius + 12;
-    return topInset + rows * DICE_PREVIEW_ROW_HEIGHT;
-  }
-
-  /** Returns panel-local Y below the dice row, or `startLocalY` when there are no dice. */
-  private renderGainedDicePreview(gainedDice: Die[], startLocalY: number, restored: boolean): number {
-    if (!this.container || gainedDice.length === 0) {
-      return startLocalY;
-    }
-
-    const groups = groupDiceByVisualIdentity(gainedDice);
-    const maxCols = 4;
-    const dieRadius = (DICE.SIZE * DICE_PREVIEW_SCALE) / 2;
-    const firstRowCenterY = startLocalY + dieRadius + 12;
-    const labelOffset = dieRadius + 18;
-    let maxLocalBottom = firstRowCenterY;
-
-    for (let i = 0; i < groups.length; i++) {
-      const group = groups[i]!;
-      const col = i % maxCols;
-      const row = Math.floor(i / maxCols);
-      const rowCount = Math.min(groups.length - row * maxCols, maxCols);
-      const rowStartX = -((rowCount - 1) * DICE_GROUP_SPACING) / 2;
-      const localX = rowStartX + col * DICE_GROUP_SPACING;
-      const dieLocalY = firstRowCenterY + row * DICE_PREVIEW_ROW_HEIGHT;
-
-      const sprite = new DiceSprite(this.deps.scene, localX, dieLocalY, group.representative);
-      this.container.add(sprite);
+  private renderDice(
+    parent: Phaser.GameObjects.Container,
+    dice: Die[],
+    top: number,
+    width: number,
+    compact: boolean,
+    animated: boolean,
+  ): number {
+    if (!dice.length) return top;
+    const groups = groupDiceByVisualIdentity(dice);
+    const { scene } = this.deps;
+    const cols = Math.min(groups.length, E.MAX_DICE);
+    const pitch = Math.min(E.DIE_CELL, width / cols);
+    const size = Math.min(compact ? E.SMALL_DIE : E.DIE_SIZE, pitch - R.MOBILE_GAP);
+    const height = size + E.EFFECT_H + E.EFFECT_GAP;
+    for (const [i, group] of groups.entries()) {
+      const row = Math.floor(i / cols);
+      const count = Math.min(cols, groups.length - row * cols);
+      const x = ((i % cols) - (count - 1) / 2) * pitch;
+      const y = top + size / 2 + row * height + F.RIM;
+      const sprite = new DiceSprite(scene, x, y, group.representative);
+      const label = trailText(
+        scene,
+        x,
+        y + size / 2 + E.EFFECT_H / 2,
+        getDiceGroupDisplayLabel(group.representative, group.dice.length),
+        F.DICE_LABEL,
+        { color: TRAIL.MUTED, maxWidth: pitch - F.RIM },
+      );
+      parent.add([sprite, label]);
       this.gainedDiceFlyTargets.push({ sprite, count: group.dice.length });
-
-      const label = this.deps.scene.add
-        .text(localX, dieLocalY + labelOffset, getDiceGroupDisplayLabel(group.representative, group.dice.length), {
-          fontFamily: FONTS.PRIMARY,
-          fontSize: '13px',
-          color: TEXT_COLORS.SECONDARY,
-          align: 'center',
-        })
-        .setOrigin(0.5);
-      this.container.add(label);
-
-      const targetScale = DICE_PREVIEW_SCALE;
-      if (restored) {
-        sprite.setScale(targetScale);
-      } else {
-        sprite.setScale(0);
-        this.deps.scene.tweens.add({
-          targets: sprite,
-          scaleX: targetScale,
-          scaleY: targetScale,
-          duration: 220,
+      const scale = size / DICE.SIZE;
+      if (animated)
+        scene.tweens.add({
+          targets: sprite.setScale(0),
+          scale,
+          duration: ANIM.SIGN_IN,
+          delay: i * ANIM.RECEIPT_STAGGER,
           ease: 'Back.easeOut',
-          delay: i * 100,
         });
-        label.setAlpha(0);
-        this.deps.scene.tweens.add({
-          targets: label,
-          alpha: 1,
-          duration: 220,
-          delay: i * 100,
-        });
-      }
-
-      maxLocalBottom = dieLocalY + DICE_PREVIEW_ROW_HEIGHT;
+      else sprite.setScale(scale);
     }
-
-    return maxLocalBottom;
+    return top + height * Math.ceil(groups.length / cols);
   }
 
   onContinue(): void {
@@ -360,7 +283,7 @@ export class TrailEventResultPanel {
     this.continueInProgress = true;
     this.continueBtn?.setEnabled(false);
 
-    if (this.gainedDiceFlyTargets.length === 0) {
+    if (this.gainedDiceFlyTargets.length === 0 || prefersReducedMotion()) {
       this.deps.onProceed();
       return;
     }
@@ -382,10 +305,8 @@ export class TrailEventResultPanel {
       totalFlies += target.count;
     }
 
-    const onFlyComplete = (sprite: DiceSprite, owned: boolean) => {
-      if (!owned) {
-        sprite.destroy();
-      }
+    const onFlyComplete = (sprite: DiceSprite) => {
+      sprite.destroy();
       completed++;
       if (completed === totalFlies) {
         this.deps.playSound('sfx_coin');
@@ -414,13 +335,13 @@ export class TrailEventResultPanel {
           targets: sprite,
           x: pouchCenter.x,
           y: pouchCenter.y,
-          scaleX: DICE_PREVIEW_SCALE * 0.3,
-          scaleY: DICE_PREVIEW_SCALE * 0.3,
+          scaleX: sprite.scaleX * 0.3,
+          scaleY: sprite.scaleX * 0.3,
           alpha: 0.5,
           duration: 500,
           ease: 'Power2',
           delay,
-          onComplete: () => onFlyComplete(sprite, owned),
+          onComplete: () => onFlyComplete(sprite),
         });
       }
     }
@@ -428,7 +349,7 @@ export class TrailEventResultPanel {
 
   private detachSpriteToWorld(sprite: DiceSprite): { x: number; y: number } {
     const matrix = sprite.getWorldTransformMatrix();
-    this.container?.remove(sprite);
+    sprite.parentContainer?.remove(sprite);
     sprite.setPosition(matrix.tx, matrix.ty);
     this.deps.scene.add.existing(sprite);
     return { x: matrix.tx, y: matrix.ty };

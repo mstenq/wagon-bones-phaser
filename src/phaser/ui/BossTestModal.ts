@@ -5,10 +5,11 @@
 import { GameObjects, Scene } from 'phaser';
 import { devGetAllBosses, devStartBossRound } from '../../game/DevMode';
 import type { BossDef } from '../../game/types';
+import { UI } from '../../game/Constants';
 import { Button } from './Button';
 import { createCatalogModalShell, finalizeCatalogModal, type CatalogModalShell } from './catalogModal';
 
-const ROW_H = 34;
+const ROW_H = UI.RUN.TOUCH;
 const ROW_GAP = 4;
 
 export class BossTestModal extends GameObjects.Container {
@@ -18,7 +19,6 @@ export class BossTestModal extends GameObjects.Container {
     super(scene, 0, 0);
 
     const bosses = [...devGetAllBosses()].sort((a, b) => a.name.localeCompare(b.name));
-    const screenW = scene.scale.width;
 
     const panelW = Math.min(width - 40, 420);
     const panelH = Math.min(height - 60, 560);
@@ -28,16 +28,13 @@ export class BossTestModal extends GameObjects.Container {
     this.shell = createCatalogModalShell({
       scene,
       parent: this,
-      screenW,
-      screenH: height,
-      contentY,
       panel: { panelX, panelY, panelW, panelH },
       title: 'Test Boss',
       subtitle: 'Jump to boss round (round 3)',
       onClose: () => this.destroy(),
     });
 
-    const btnW = panelW - 32;
+    const btnW = panelW - UI.DIALOG.MARGIN * 2;
     let rowY = ROW_H / 2 + 4;
     const startBoss = (boss: BossDef) => {
       devStartBossRound(boss.id);
@@ -48,7 +45,7 @@ export class BossTestModal extends GameObjects.Container {
     for (const boss of bosses) {
       const minLeg = boss.minimumLeg ?? 1;
       const label = minLeg > 1 ? `${boss.name} (leg ${minLeg}+)` : boss.name;
-      const btn = new Button(scene, 0, rowY, label, { variant: 'secondary', width: btnW, height: ROW_H });
+      const btn = new Button(scene, 0, rowY, label, { variant: 'secondary', width: btnW, height: ROW_H, trail: true });
       btn.onClick(() => startBoss(boss));
       this.shell.scrollContainer.add(btn);
       rowY += ROW_H + ROW_GAP;

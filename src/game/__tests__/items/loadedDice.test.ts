@@ -61,6 +61,13 @@ describe('getLoadedDiceMultiplier', () => {
     expect(getLoadedDiceMultiplier(equipment)).toBe(4);
   });
 
+  test('the displayed odds stop at certainty when copies stack', () => {
+    setupGame({ equipment: [item('gold_pan'), item('loaded_dice'), item('loaded_dice')] });
+    const pan = getEquipmentDefById('gold_pan')!.display(null, getItemDisplayContext());
+    expect(pan.hint[0].find((s) => s.style === 'odds')?.text).toBe('2 in 2');
+    expect(pan.tooltip[0].find((s) => s.style === 'odds')?.text).toBe('2 in 2');
+  });
+
   test('returns 8 with three Loaded Dice', () => {
     const equipment = [item('loaded_dice'), item('loaded_dice'), item('loaded_dice')];
     expect(getLoadedDiceMultiplier(equipment)).toBe(8);
@@ -183,6 +190,8 @@ describe('loaded enhancement rolling', () => {
 
     const display = getEquipmentDefById('gamblers_dice_cup')?.display(null, getItemDisplayContext());
     expect(display?.hint[0]?.find((segment) => segment.style === 'odds')?.text).toBe('1 in 3');
+    expect(display?.tooltip[0].find((s) => s.style === 'odds')?.text).toBe('1 in 6');
+    expect(display?.professionBonus?.find((s) => s.style === 'odds')?.text).toBe('1 in 3');
 
     let targetHits = 0;
     const trials = 20000;

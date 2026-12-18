@@ -3,7 +3,7 @@
 
 import * as Phaser from 'phaser';
 import { GameObjects, Scene } from 'phaser';
-import { UI } from '../../game/Constants';
+import { TRAIL, UI } from '../../game/Constants';
 import { createPointerDragSession } from './pointerDragSession';
 
 export interface ScrollableViewportOptions {
@@ -19,6 +19,9 @@ export interface ScrollableViewportOptions {
   kinetic?: boolean;
   wheel?: boolean;
   depth?: number;
+  /** Show a brass position indicator only when some content is off-screen. */
+  indicator?: boolean;
+  onOffset?: (contentY: number) => void;
 }
 
 export interface ScrollableViewportHandle {
@@ -73,6 +76,9 @@ export function createScrollableViewport(options: ScrollableViewportOptions): Sc
   clipRoot.add(touchPad);
   clipRoot.add(content);
 
+  const indicator = options.indicator ? scene.add.graphics() : undefined;
+  if (indicator) clipRoot.add(indicator);
+
   const maskShape = scene.add.rectangle(viewportCenterX, viewportCenterY, viewportW, viewportH, 0xffffff);
   maskShape.setVisible(false);
   if (depth !== undefined) {
@@ -105,11 +111,23 @@ export function createScrollableViewport(options: ScrollableViewportOptions): Sc
 
   const applyOffset = (offset: number): void => {
     scrollOffset = clampOffset(offset);
-    if (!scrollable) {
-      content.y = (viewportH - contentHeight) / 2;
-      return;
+    if (indicator) {
+      indicator.clear();
+      if (scrollable) {
+        const w = UI.PICKER.SCROLL_W;
+        const x = viewportX + viewportW - contentCenterX - w;
+        const h = Math.max(UI.PICKER.SCROLL_MIN, Math.round((viewportH * viewportH) / contentHeight));
+        const y = Math.round(((viewportH - h) * scrollOffset) / maxScroll);
+        indicator.fillStyle(TRAIL.SHADE, 0.6).fillRect(x, 0, w, viewportH);
+        indicator.fillStyle(TRAIL.BRASS).fillRect(x, y, w, h);
+      }
     }
-    content.y = -scrollOffset;
+    if (!scrollable) {
+      content.y = Math.round((viewportH - contentHeight) / 2);
+    } else {
+      content.y = -scrollOffset;
+    }
+    options.onOffset?.(content.y);
   };
 
   const pointerInViewport = (pointer: Phaser.Input.Pointer): boolean =>
@@ -273,7 +291,10 @@ export function createScrollableViewport(options: ScrollableViewportOptions): Sc
     }
   };
 
+  let disposed = false;
   const destroy = (): void => {
+    if (disposed) return;
+    disposed = true;
     stopScrollTween();
     stopKinetic();
     dragSession.stop();

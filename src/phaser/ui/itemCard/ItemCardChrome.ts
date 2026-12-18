@@ -2,7 +2,8 @@
 
 import * as Phaser from 'phaser';
 import { GameObjects, Scene } from 'phaser';
-import { COLORS, UI } from '../../../game/Constants';
+import { cutRect, fitText, rivet } from '../trailArt';
+import { COLORS, FONTS, TRAIL, UI } from '../../../game/Constants';
 import { bakeGraphicsToLinearTexture, removeTextureIfExists } from '../rotationSmoothing';
 import type { CardData, CardTextureSource, ItemCardLayout, ItemCardOptions } from './itemCardTypes';
 import { computePriceTagMetrics } from './priceTagLayout';
@@ -29,6 +30,8 @@ export class ItemCardChrome {
   private readonly def: CardData;
   private readonly cardBgTextureKey: string;
   private readonly cardBgBakeGfx: GameObjects.Graphics;
+  private pricePaper?: GameObjects.Rectangle;
+  private priceWidth = 0;
   private faceDownCover: GameObjects.Graphics | null = null;
   cardImage: GameObjects.Image | null = null;
   costText: GameObjects.Text | null = null;
@@ -115,16 +118,15 @@ export class ItemCardChrome {
     );
     this.soldOverlay.setVisible(true);
     if (this.costText) {
-      this.costText.setText('SOLD');
-      this.costText.setColor('#888888');
+      fitText(this.costText.setText('SOLD').setColor(TRAIL.TEXT), this.priceWidth);
+      this.pricePaper?.setFillStyle(TRAIL.EDGE);
     }
   }
 
   setAffordable(canAfford: boolean, sold: boolean): void {
-    if (sold) return;
-    if (this.costText) {
-      this.costText.setColor(canAfford ? '#ffd700' : '#ff4444');
-    }
+    if (sold || !this.costText) return;
+    this.costText.setColor(canAfford ? TRAIL.DARK : TRAIL.TEXT);
+    this.pricePaper?.setFillStyle(canAfford ? TRAIL.PAPER : TRAIL.RUST);
   }
 
   private drawCardBackground(): void {
@@ -191,7 +193,8 @@ export class ItemCardChrome {
     if (sourceFrame) {
       if (this.options.transparentBg) {
         const img = this.scene.add.image(0, 0, source.key, source.frame);
-        const containScale = Math.min(w / sourceFrame.cutWidth, h / sourceFrame.cutHeight) * 0.85;
+        const containScale =
+          Math.min(w / sourceFrame.cutWidth, h / sourceFrame.cutHeight) * (this.options.mode === 'shop' ? 1 : 0.85);
         img.setScale(containScale);
         cardImage = img;
         this.card.add(img);
@@ -287,33 +290,30 @@ export class ItemCardChrome {
       const priceTag = computePriceTagMetrics(scale);
       const tagY = -hh - priceTag.gap - priceTag.tagH / 2;
 
-      const tagBg = this.scene.add.graphics();
-      tagBg.fillStyle(0x222233, 0.95);
-      tagBg.fillRoundedRect(
-        -priceTag.tagW / 2,
-        tagY - priceTag.tagH / 2,
-        priceTag.tagW,
-        priceTag.tagH,
-        6 * priceTag.tagScale,
-      );
-      tagBg.lineStyle(1.5 * priceTag.tagScale, 0x555577, 0.8);
-      tagBg.strokeRoundedRect(
-        -priceTag.tagW / 2,
-        tagY - priceTag.tagH / 2,
-        priceTag.tagW,
-        priceTag.tagH,
-        6 * priceTag.tagScale,
-      );
-      this.card.add(tagBg);
+      const { tagH, tagW } = priceTag;
+      const left = -tagW / 2;
+      const top = tagY - tagH / 2;
+      const outline = this.scene.add.graphics();
+      outline.fillStyle(TRAIL.SHADE);
+      cutRect(outline, left - 2, top - 2, tagW + 4, tagH + 6, 5);
+      this.pricePaper = this.scene.add.rectangle(0, tagY, tagW, tagH, TRAIL.PAPER);
+      const details = this.scene.add.graphics();
+      details.fillStyle(TRAIL.EDGE, 0.52).fillRect(left, top + tagH - 3, tagW, 3);
+      rivet(details, left + 5, tagY);
+      rivet(details, -left - 6, tagY);
+      this.card.add([outline, this.pricePaper, details]);
 
       costText = this.scene.add
-        .text(0, tagY, `${prefix}${value}`, {
-          fontFamily: 'Arial Black',
-          fontSize: `${priceTag.fontSize}px`,
-          color: '#ffd700',
+        .text(0, tagY - 1, value === 0 ? 'Free' : prefix + value, {
+          fontFamily: FONTS.NUMBER,
+          fontSize: priceTag.fontSize + 'px',
+          color: TRAIL.DARK,
+          resolution: 2,
           align: 'center',
         })
         .setOrigin(0.5);
+      this.priceWidth = tagW - UI.RUN.OUTER_PAD;
+      fitText(costText, this.priceWidth);
       this.card.add(costText);
     }
 

@@ -5,12 +5,14 @@
 
 import * as Phaser from 'phaser';
 import { GameObjects, Scene } from 'phaser';
-import { COLORS, TEXT_COLORS, FONTS, UI, ANIM } from '../../game/Constants';
-import { ItemCard, CardActionTabConfig } from './ItemCard';
+import { TRAIL, UI, ANIM } from '../../game/Constants';
+import { ItemCard, type InventoryAction } from './ItemCard';
 import { hitIncludesObjectOrChild, installClickAwayDismiss } from './clickAwayDismiss';
 import { createHorizontalDragReorder, type HorizontalDragReorder } from './horizontalDragReorder';
 import { wireTapOnlySession } from './pointerDragSession';
-import type { CardBarMetrics } from './SceneLayout';
+import { computeFittedRowSpacing, rowCenters, type CardBarMetrics } from './runLayout';
+import { getRunState } from '../../game/store/runStore';
+import { cutRect, diamond, trailText } from './trailArt';
 
 type CardWobbleMode = 'normal' | 'alert';
 
@@ -24,7 +26,11 @@ interface CardWobbleState {
 export abstract class CardBar extends GameObjects.Container {
   protected bg: GameObjects.Graphics;
   protected cards: ItemCard[] = [];
-  protected slotCountText: GameObjects.Text;
+  private slotCountText: GameObjects.Text;
+  private readonly header: GameObjects.Container;
+  private readonly headingH: number;
+  private slotCapacity = 0;
+  private readonly rack: 'equipment' | 'consumables';
   protected barWidth: number;
   protected barHeight: number;
 
@@ -57,8 +63,18 @@ export abstract class CardBar extends GameObjects.Container {
   private activeTabCard: ItemCard | null = null;
   private dismissClickAway: (() => void) | null = null;
 
-  constructor(scene: Scene, x: number, y: number, width: number, height: number, cardLayout: CardBarMetrics) {
+  constructor(
+    scene: Scene,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    cardLayout: CardBarMetrics,
+    rack: 'equipment' | 'consumables',
+  ) {
     super(scene, x, y);
+    this.setSize(width, height);
+    this.rack = rack;
     this.barWidth = width;
     this.barHeight = height;
     this.cardScale = cardLayout.cardScale;
@@ -71,17 +87,10 @@ export abstract class CardBar extends GameObjects.Container {
     this.bg.setDepth(-10);
     this.add(this.bg);
 
-    this.drawBackground();
-
-    this.slotCountText = scene.add
-      .text(width - 8, height - 4, '', {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '11px',
-        color: TEXT_COLORS.MUTED,
-      })
-      .setOrigin(1, 1);
-    this.slotCountText.setDepth(-5);
-    this.add(this.slotCountText);
+    this.header = scene.add.container().setDepth(-5);
+    this.add(this.header);
+    this.headingH = cardLayout.headingH;
+    this.buildHeader();
 
     this.setDepth(this.baseBarDepth);
     scene.add.existing(this);
@@ -91,7 +100,7 @@ export abstract class CardBar extends GameObjects.Container {
       getItems: () => this.cards,
       getSlotPositions: (count) => {
         const positions = this.getCardXPositions(count);
-        return positions.map((x) => ({ x, y: this.cardCenterY, rotation: 0 }));
+        return positions.slice(0, count).map((x) => ({ x, y: this.cardCenterY, rotation: 0 }));
       },
       canStart: (card) => this.canStartCardDrag(card),
       getPointerOffset: (card, pointer) => ({
@@ -131,6 +140,7 @@ export abstract class CardBar extends GameObjects.Container {
   }
 
   destroy(fromScene?: boolean): void {
+    this.clearAllCardWobbles();
     this.cardDragReorder.stop();
     if (this.moveHandler) {
       this.scene.input.off('pointermove', this.moveHandler);
@@ -147,7 +157,7 @@ export abstract class CardBar extends GameObjects.Container {
   protected abstract getSlotLabel(): string;
   protected abstract getItemCount(): number;
   protected abstract createCardForItem(x: number, y: number, index: number): ItemCard;
-  protected abstract buildActionTabs(card: ItemCard, index: number): CardActionTabConfig[] | null;
+  protected abstract buildActionTabs(card: ItemCard, index: number): InventoryAction[] | null;
   protected abstract onReorder(fromIndex: number, toIndex: number): void;
   protected abstract onSellComplete(index: number): void;
 
@@ -158,6 +168,11 @@ export abstract class CardBar extends GameObjects.Container {
 
   /** Subclasses can observe click-away/toggle dismissal of an active card. */
   protected onActionTabsDismissed(_card: ItemCard, _index: number): void {}
+
+  /** A targeting session can span both the card and its external targets. */
+  protected isActionTarget(_hit: Phaser.GameObjects.GameObject): boolean {
+    return false;
+  }
 
   /** Subclasses suppress spurious tab dismiss on the same pointer gesture (e.g. USE → bump tabs). */
   protected shouldSuppressTabDismiss(): boolean {
@@ -217,16 +232,14 @@ export abstract class CardBar extends GameObjects.Container {
     }
     this.cards = [];
 
-    this.slotCountText.setText(this.getSlotLabel());
+    this.setSlotLabel(this.getSlotLabel());
 
     const count = this.getItemCount();
     if (count === 0) return;
 
-    const spacing = this.getCardSpacing(count);
-    const totalW = (count - 1) * spacing;
-    const startX = this.barWidth / 2 - totalW / 2;
+    const positions = this.getCardXPositions(count);
     for (let i = 0; i < count; i++) {
-      const card = this.createCardForItem(startX + i * spacing, this.cardCenterY, i);
+      const card = this.createCardForItem(positions[i], this.cardCenterY, i);
       this.add(card);
       this.setupCardDragPointerDown(card);
       this.cards.push(card);
@@ -256,12 +269,91 @@ export abstract class CardBar extends GameObjects.Container {
 
   // ─── Background ───
 
-  private drawBackground(): void {
-    this.bg.clear();
-    this.bg.fillStyle(COLORS.BG_PRIMARY, 0.6);
-    this.bg.fillRoundedRect(0, 0, this.barWidth, this.barHeight, 8);
-    this.bg.lineStyle(1, COLORS.SIDEBAR_SECTION_BORDER, 0.5);
-    this.bg.strokeRoundedRect(0, 0, this.barWidth, this.barHeight, 8);
+  private buildHeader(): void {
+    const { scene, rack, barWidth: width } = this;
+    const R = UI.RUN;
+    this.header.removeAll(true);
+    const compact = this.headingH === R.RACK_TITLE_COMPACT;
+    const titleY = this.headingH / 2 - 2;
+    const titleX = this.barPadding;
+    const font = compact ? R.FONT_SMALL : R.FONT_BODY;
+    const headingCopy = compact ? rack[0].toUpperCase() + rack.slice(1) : rack.toUpperCase();
+    const heading = trailText(scene, titleX, titleY, headingCopy, font, {
+      align: 0,
+      tracking: compact ? 0.4 : 2,
+      stroke: 3,
+      maxWidth: width - (compact ? R.ICON : R.RACK_COUNT_W) - titleX * 2,
+    });
+    const right = width - titleX;
+    this.slotCountText = trailText(scene, right, titleY, '', font, {
+      align: 1,
+      color: TRAIL.GOLD,
+      stroke: 3,
+    });
+    const rule = scene.add.graphics();
+    const from = titleX + heading.displayWidth + R.GAP;
+    const to = right - R.RACK_COUNT_W - R.MOBILE_GAP;
+    if (from < to) {
+      rule.fillStyle(TRAIL.BRASS, 0.8).fillRect(from, titleY, to - from, 1);
+      diamond(rule, from, titleY, 3);
+    }
+    this.header.add([heading, this.slotCountText, rule]);
+  }
+
+  /** Reserve a column when the first trail tag appears, without rebuilding the scene. */
+  fitRack(x: number, width: number): void {
+    this.setX(x);
+    if (width === this.barWidth) return;
+    this.barWidth = width;
+    this.setSize(width, this.barHeight);
+    this.buildHeader();
+    this.rebuildCards();
+  }
+
+  private getCapacity(): number {
+    const run = getRunState();
+    return this.rack === 'equipment' ? run.maxEquipmentSlots : run.maxConsumableSlots;
+  }
+
+  /** The same slot centers drive the painted recesses, card placement and drag targets. */
+  protected setSlotLabel(label: string): void {
+    this.slotCountText.setText(label);
+    const capacity = this.getCapacity();
+    const count = this.getItemCount();
+    const positions = this.getCardXPositions(capacity);
+    if (this.slotCapacity !== capacity && !this.isCardInteractionBusy()) {
+      this.slotCapacity = capacity;
+      const centers = this.getCardXPositions(this.cards.length);
+      this.cards.forEach((card, i) => card.setX(centers[i]));
+    }
+    const g = this.bg.clear();
+    const gap = UI.RUN.MOBILE_GAP;
+    const compact = this.hideCardHints;
+    const width = UI.CARD_W * this.cardScale * (compact ? UI.RUN.RACK_EMPTY_SCALE : 1);
+    const slotW = Math.round(Math.min(width, (positions[1] - positions[0] || this.barWidth) - gap));
+    const slotH = Math.round(Math.min(UI.CARD_H * this.cardScale, (slotW * UI.CARD_H) / UI.CARD_W));
+    if (slotW <= gap || slotH <= gap) return;
+    for (let i = count; i < capacity; i++) {
+      const x = Math.round(positions[i] - slotW / 2);
+      const y = Math.round(this.cardCenterY - slotH / 2);
+      g.fillStyle(TRAIL.INK, 0.42);
+      cutRect(g, x, y, slotW, slotH, 6);
+      g.lineStyle(1, TRAIL.PAPER, 0.28);
+      g.strokeRoundedRect(x, y, slotW, slotH, 6);
+      g.fillStyle(TRAIL.PAPER, 0.4);
+      for (const sx of [-1, 1]) {
+        for (const sy of [-1, 1]) {
+          const left = sx === 1 ? x + gap : x + slotW - gap;
+          const top = sy === 1 ? y + gap : y + slotH - gap;
+          g.fillRect(left, top, sx * gap, sy);
+          g.fillRect(left, top, sx, sy * gap);
+        }
+      }
+      const radius = Math.round(Math.min(slotW * 0.12, UI.RUN.GAP));
+      diamond(g, Math.round(positions[i]), this.cardCenterY, radius);
+      g.fillStyle(TRAIL.INK, 0.65);
+      diamond(g, Math.round(positions[i]), this.cardCenterY, Math.floor(radius / 2));
+    }
   }
 
   // ─── Idle Wobble ───
@@ -470,12 +562,16 @@ export abstract class CardBar extends GameObjects.Container {
     this.bringToTop(card);
     this.elevateBarForInteraction();
 
-    card.showActionTabs(tabs);
+    card.showInventoryActions(tabs);
     this.activeTabCard = card;
 
     this.clearDismissClickAway();
     this.dismissClickAway = installClickAwayDismiss(this.scene, {
-      isInside: (hitObjects) => hitIncludesObjectOrChild(hitObjects, this.activeTabCard),
+      isInside: (hitObjects) =>
+        !!this.activeTabCard &&
+        (hitIncludesObjectOrChild(hitObjects, this.activeTabCard) ||
+          this.hitIncludesActionTab(hitObjects, this.activeTabCard) ||
+          hitObjects.some((hit) => this.isActionTarget(hit))),
       onDismiss: () => this.dismissActiveTab(),
     });
   }
@@ -487,7 +583,7 @@ export abstract class CardBar extends GameObjects.Container {
       this.dismissActiveTab();
       return;
     }
-    card.showActionTabs(tabs, instant ? { instant: true } : undefined);
+    card.showInventoryActions(tabs, instant);
   }
 
   /** Keep action tabs visible for an armed card (re-open after a spurious dismiss). */
@@ -592,27 +688,21 @@ export abstract class CardBar extends GameObjects.Container {
     this.sort('depth');
   }
 
-  protected getCardSpacing(count: number): number {
-    if (count <= 1) return 0;
-    const cardW = UI.CARD_W * this.cardScale;
-    const availableW = this.barWidth - this.barPadding * 2 - cardW;
-    const neededW = (count - 1) * this.preferredSpacing;
-    if (neededW <= availableW) return this.preferredSpacing;
-    return availableW / (count - 1);
-  }
-
   private setAllCardTooltipsSuppressed(suppressed: boolean): void {
     for (const card of this.cards) {
       card.setInteractionTooltipSuppressed(suppressed);
     }
   }
 
-  private getCardXPositions(count: number): number[] {
-    if (count === 0) return [];
-    const spacing = this.getCardSpacing(count);
-    const totalW = (count - 1) * spacing;
-    const startX = this.barWidth / 2 - totalW / 2;
-    return Array.from({ length: count }, (_, i) => startX + i * spacing);
+  protected getCardXPositions(count: number): number[] {
+    const slots = Math.max(count, this.getCapacity());
+    const spacing = computeFittedRowSpacing(
+      slots,
+      this.barWidth - this.barPadding * 2,
+      UI.CARD_W * this.cardScale,
+      this.preferredSpacing,
+    );
+    return rowCenters(slots, this.barWidth / 2, spacing);
   }
 
   /** World center of a slot in a prior layout (e.g. before consumables were removed). */
@@ -644,6 +734,8 @@ export abstract class CardBar extends GameObjects.Container {
         return;
       }
 
+      // Start tracking the newly tapped card on the same gesture that closes the former one.
+      if (this.activeTabCard) this.dismissActiveTab();
       this.cardDragReorder.wirePointerDown(card, pointer, card);
     });
   }

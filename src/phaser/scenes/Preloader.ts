@@ -10,7 +10,7 @@ import { initScoreAnimTimings } from '../../game/ScoreAnimTimings';
 import { isScoreAnimLabUrl } from './dev/scoreAnimLabUrl';
 import { bootstrapScoreAnimLab } from './dev/scoreAnimSandbox';
 import { patchGameAudio } from '../GameAudio';
-import { GAMEPLAY } from '../../game/Constants';
+import { GAMEPLAY, TEXTURES, UI } from '../../game/Constants';
 import { gameRoundBackgroundPath, gameRoundBackgroundTextureKey } from '../../game/roundBackgrounds';
 
 // Map sticker IDs to their PNG filenames (when they differ)
@@ -30,11 +30,11 @@ export class Preloader extends Scene {
   preload() {
     const progressEl = document.getElementById('loading-progress');
     this.load.on('progress', (value: number) => {
+      progressEl?.parentElement?.style.setProperty('--loaded', Math.round(value * 100) + '%');
       if (progressEl) {
         progressEl.textContent = `${Math.round(value * 100)}%`;
       }
     });
-    this.load.once('complete', hideLoadingOverlay);
 
     // Menu / shop / game-round backgrounds
     this.load.image('bg_main_menu', 'assets/backgrounds/main-menu.png');
@@ -43,10 +43,7 @@ export class Preloader extends Scene {
       this.load.image(gameRoundBackgroundTextureKey(i), gameRoundBackgroundPath(i));
     }
 
-    // Tileable panel textures for sidebar / top bar UI
-    for (const tex of ['black', 'blue', 'gray', 'green', 'red'] as const) {
-      this.load.image(`tex_${tex}`, `assets/textures/${tex}.png`);
-    }
+    this.load.image(TEXTURES.PANEL_GREEN, 'assets/textures/green.png');
 
     // Load sticker images
     for (const sticker of diceStickers) {
@@ -102,11 +99,14 @@ export class Preloader extends Scene {
       'assets/trail-events-spy/trail-events-spy.json',
     );
 
-    this.load.image('icon_sort', 'assets/icons/sort.svg');
+    this.load.spritesheet('trail_icons', 'assets/icons/trail.svg', {
+      frameWidth: UI.RUN.ATLAS_FRAME,
+      frameHeight: UI.RUN.ATLAS_FRAME,
+    });
+    this.load.image('trail_wood', 'assets/textures/walnut.svg');
+
     this.load.image('icon_chevron_left', 'assets/icons/chevron-left.svg');
     this.load.image('icon_chevron_right', 'assets/icons/chevron-right.svg');
-    this.load.image('icon_menu', 'assets/icons/menu.svg');
-    this.load.image('icon_book', 'assets/icons/book-open-text.svg');
 
     // Load difficulty stake icons
     for (let level = 1; level <= 8; level++) {
@@ -180,22 +180,8 @@ export class Preloader extends Scene {
       this.textures.get('dice').setFilter(Phaser.Textures.FilterMode.NEAREST);
     }
 
-    hideLoadingOverlay();
-
-    const { width, height } = this.scale;
-    const bg = this.add.graphics();
-    bg.fillStyle(0x1a1a2e, 1);
-    bg.fillRect(0, 0, width, height);
-
-    this.add
-      .text(width / 2, height / 2, 'Starting...', {
-        fontFamily: 'Arial',
-        fontSize: '24px',
-        color: '#ffffff',
-      })
-      .setOrigin(0.5);
-
     this.time.delayedCall(400, () => {
+      hideLoadingOverlay();
       initAutoSave(this.game);
       if (isScoreAnimLabUrl()) {
         bootstrapScoreAnimLab();

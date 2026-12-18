@@ -83,7 +83,7 @@ const professions: ProfessionDef[] = [
     id: 'banker',
     title: 'Banker',
     name: 'Charles Whitlock',
-    description: 'Starts with and extra $10',
+    description: 'Start with an extra $10.',
     modifiers: { startingMoney: 10 },
     startingDice: ['gold', 'gold', 'gold', 'diamond', 'diamond'],
     specialEquipment: {
@@ -123,7 +123,7 @@ const professions: ProfessionDef[] = [
     title: 'Cook',
     name: 'Martha Delaney',
     description:
-      'Starts with the Camp Merchant permit (Supply cards appear 2x more frequently in the shop) and 2 copies of second helpings supply card',
+      'Start with two Second Helpings cards and the Camp Merchant permit. Supply cards appear twice as often in the shop.',
     modifiers: {
       startingPermits: ['camp_merchant'],
       startingSupplyCards: ['second_helpings', 'second_helpings'],
@@ -139,8 +139,7 @@ const professions: ProfessionDef[] = [
     id: 'scout',
     title: 'Scout',
     name: 'Caleb Winters',
-    description:
-      'Starts with Binoculars permit (Trail guide packs always contain the trail guide for your most played hand), -1 supply slot',
+    description: 'Start with Binoculars and one fewer supply slot. Guide packs always include your most played hand.',
     modifiers: { startingPermits: ['binoculars'], supplySlots: -1 },
     startingDice: ['wooden', 'steel', 'lucky', 'stone', 'bone'],
     specialEquipment: {
@@ -154,7 +153,7 @@ const professions: ProfessionDef[] = [
     title: 'Demon Hunter',
     name: 'Isaac Granger',
     description:
-      'Frontier Encounter cards appear in shop, start with a Priests Blessing card (Add holy aura to random item, delete all others)',
+      'Frontier Encounters appear in the shop. Start with a Priest’s Blessing. It gives one item a holy aura and destroys the others.',
     modifiers: { frontierInShop: true, startingSupplyCards: ['priests_blessing'] },
     startingDice: ['steel', 'steel', 'steel', 'bone', 'bone'],
     specialEquipment: {
@@ -196,20 +195,20 @@ const professions: ProfessionDef[] = [
     id: 'hunter',
     title: 'Hunter',
     name: 'Nathan Cole',
-    description: 'After each boss gain a Twin Wagon tag (Doubles your next trail tag reward)',
+    description: 'After each boss, gain a Twin Wagon tag. It doubles your next trail tag reward.',
     modifiers: { doubleTagOnBoss: true },
     startingDice: ['bone', 'bone', 'bone', 'steel', 'stone'],
     specialEquipment: {
       id: 'wanted_poster',
       name: 'Wanted Poster',
-      effect: 'Earn $8 when the wanted hand is played (normally $4)',
+      effect: 'Earn $8 for the wanted hand (normally $4).',
     },
   },
   {
     id: 'accountant',
     title: 'Accountant',
     name: 'Henry Pritchard',
-    description: 'Balance miles and mult before calculating. x2 base blind size.',
+    description: 'Balance miles and mult before scoring. Base mile targets are doubled.',
     modifiers: { balanceMilesAndMult: true, blindSizeMultiplier: 2 },
     startingDice: ['stone', 'stone', 'wooden', 'wooden', 'gold'],
     specialEquipment: {
@@ -222,8 +221,7 @@ const professions: ProfessionDef[] = [
     id: 'doctor',
     title: 'Doctor',
     name: 'Dr. Eleanor Sykes',
-    description:
-      'Start with 2 medicine cards with ghost aura, receive 1 free medicine card  with ghost aura after each boss',
+    description: 'Start with two Medicine cards with ghost auras. Gain another after each boss.',
     modifiers: {
       startingSupplyCards: [
         { id: 'medicine', aura: 'ghost' },
@@ -256,7 +254,7 @@ const professions: ProfessionDef[] = [
     title: 'Occult Trader',
     name: 'Vivian Crowe',
     description:
-      'Starts with permits for Spiritual Ritual,Sacred Ceremony, and Bargain Bin (Makes aura 4x more likely and 25% off all shop items)',
+      'Start with Spiritual Ritual, Sacred Ceremony and Bargain Bin. Auras are four times as likely. Shop prices drop by 25%.',
     modifiers: {
       startingPermits: ['spirit_ritual', 'sacred_ceremony', 'bargain_bin'],
     },
@@ -264,7 +262,7 @@ const professions: ProfessionDef[] = [
     specialEquipment: {
       id: 'junk_dealer',
       name: 'Junk Dealer',
-      effect: 'When round starts, create 2 pieces of equipment up to rare rarity (Normally common)',
+      effect: 'At round start, create two pieces of equipment. They can be uncommon or rare.',
     },
   },
   {
@@ -279,7 +277,7 @@ const professions: ProfessionDef[] = [
     specialEquipment: {
       id: 'funeral_pyre',
       name: 'Funeral Pyre',
-      effect: 'Gains 4x the sell value as mult of the destroyed equipment (normally 2x)',
+      effect: 'Gain 4× the destroyed item’s sell value as mult (normally 2×).',
     },
   },
   {

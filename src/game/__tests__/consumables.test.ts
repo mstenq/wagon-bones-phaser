@@ -7,6 +7,7 @@ import {
   die,
   diceWithValue,
   item,
+  itemWithAura,
   equipWithModifiers,
   calculateTestScore,
 } from './testHelpers';
@@ -1372,6 +1373,84 @@ describe('medicine scored-dice eligibility', () => {
   });
 });
 
+describe('shop equipment capacity for Ingenuity and other equipment rewards', () => {
+  const fullRack = () => ['horseshoe', 'dynamite', 'gold_pan', 'wanted_poster', 'one_eyed_jack'].map((id) => item(id));
+
+  test('Buy refuses Ingenuity with a full rack even when the consumable bar is empty', () => {
+    const { player } = setupGame({ money: 10, equipment: fullRack() });
+    const def = getSupplyDefById('ingenuity')!;
+    expect(player.equipmentSlotsFree).toBe(0);
+    expect(gameFacade.shop.buyConsumable(def, def.cost)).toEqual({ ok: false, reason: 'no_space' });
+    expect(getRunState().balance).toBe(10);
+    expect(getRunState().consumables).toHaveLength(0);
+
+    expect(equipmentActions.sellEquipment(0)).toBe(true);
+    const balance = getRunState().balance;
+    expect(gameFacade.shop.buyConsumable(def, def.cost)).toEqual({ ok: true });
+    expect(getRunState().consumables.map((c) => c.defId)).toEqual([def.id]);
+    expect(getRunState().balance).toBe(balance - def.cost);
+  });
+
+  test('Buy & Use checks equipment space again at checkout without spending or consuming the card', () => {
+    const { player } = setupGame({ money: 20, equipment: fullRack().slice(1) });
+    const def = getSupplyDefById('ingenuity')!;
+    expect(canBuyAndUseConsumableInShop(def)).toBe(true);
+    expect(equipmentActions.buyEquipment(item('horseshoe').def)).toBe(true);
+    expect(player.equipmentSlotsFree).toBe(0);
+    const before = getRunState();
+
+    expect(gameFacade.shop.buyAndUseConsumable(def, def.cost).success).toBe(false);
+    expect(canBuyAndUseConsumableInShop(def)).toBe(false);
+    expect(getRunState()).toBe(before);
+
+    expect(equipmentActions.sellEquipment(0)).toBe(true);
+    expect(canBuyAndUseConsumableInShop(def)).toBe(true);
+    const balance = getRunState().balance;
+    expect(gameFacade.shop.buyAndUseConsumable(def, def.cost)).toMatchObject({
+      success: true,
+      equipmentCreatedCount: 1,
+    });
+    expect(getRunState().balance).toBe(balance - def.cost);
+    expect(getRunState().equipment).toHaveLength(5);
+    expect(getRunState().supplyCardsUsed).toBe(1);
+  });
+
+  test('ghost equipment leaves its slot available and Buy & Use still bypasses a full consumable bar', () => {
+    const equipment = [...fullRack().slice(1), itemWithAura('horseshoe', 'ghost')];
+    const { player } = setupGame({ money: 10, equipment });
+    player.addConsumable(getSupplyDefById('coffee_tin')!);
+    player.addConsumable(getSupplyDefById('treasure_map')!);
+    expect(player.equipmentSlotsFree).toBe(1);
+    expect(player.consumableSlotsFree).toBe(0);
+
+    const def = getSupplyDefById('ingenuity')!;
+    expect(gameFacade.shop.buyConsumable(def, def.cost)).toEqual({ ok: false, reason: 'no_space' });
+    expect(gameFacade.shop.buyAndUseConsumable(def, def.cost)).toMatchObject({
+      success: true,
+      equipmentCreatedCount: 1,
+    });
+    expect(getRunState().equipment).toHaveLength(6);
+    expect(getRunState().consumables).toHaveLength(2);
+    expect(getRunState().balance).toBe(10 - def.cost);
+  });
+
+  test('Magic Beans cannot wipe the balance when there is no room for its reward', () => {
+    setupGame({ profession: 'gambler', money: 20, equipment: fullRack().slice(1) });
+    const def = getFrontierDefById('magic_beans')!;
+    const before = getRunState();
+    expect(before.maxEquipmentSlots).toBe(4);
+    expect(canBuyAndUseConsumableInShop(def)).toBe(false);
+    expect(gameFacade.shop.buyAndUseConsumable(def, def.cost).success).toBe(false);
+    expect(getRunState()).toBe(before);
+  });
+
+  test('an unrelated supply can still be purchased with a full equipment rack', () => {
+    setupGame({ money: 10, equipment: fullRack() });
+    const def = getSupplyDefById('coffee_tin')!;
+    expect(gameFacade.shop.buyConsumable(def, def.cost)).toEqual({ ok: true });
+  });
+});
+
 describe('shop consumable buy-and-use integration', () => {
   test('shop buy-and-use works with full consumable slots for non-targeting supply/frontier cards', () => {
     const { player } = setupGame({ money: 100, equipment: [item('horseshoe')] });
@@ -1541,7 +1620,8 @@ describe('new supply cards', () => {
     const { player } = setupGame({ equipment: [item('loaded_dice')] });
     const def = getSupplyDefById('bless')!;
     const rows = def.display(null, getItemDisplayContext());
-    expect(rows.tooltip[0]?.[0]?.text).toContain('2 in 4');
+    expect(rows.tooltip[0]?.[0]).toMatchObject({ style: 'odds', text: '2 in 4' });
+    expect(rows.tooltip[0]?.map((s) => s.text).join(' ')).toContain('aura');
     expect(player.equipment[0]?.def.id).toBe('loaded_dice');
   });
 
@@ -1549,7 +1629,8 @@ describe('new supply cards', () => {
     setupGame({ equipment: [item('loaded_dice')] });
     const def = getSupplyDefById('fools_gold')!;
     const rows = def.display(null, getItemDisplayContext());
-    expect(rows.tooltip[0]?.[0]?.text).toContain('2 in 2');
+    expect(rows.tooltip[0]?.[0]).toMatchObject({ style: 'odds', text: '2 in 2' });
+    expect(rows.tooltip[0]?.find((s) => s.style === 'money')?.text).toBe('$30');
   });
 
   test('fools_gold uses loaded odds in execution', () => {
@@ -1637,6 +1718,14 @@ describe('trail guide direct use', () => {
 });
 
 describe('consumable display context', () => {
+  test('frontier cards explain the sticker effect and its current odds', () => {
+    setupGame({ equipment: [item('loaded_dice')] });
+    const secondLine = (id: string) => getFrontierDefById(id)!.display(null, getItemDisplayContext()).tooltip[1];
+    expect(secondLine('swamp_fever').find((s) => s.style === 'odds')?.text).toBe('2 in 2');
+    expect(secondLine('deputize').find((s) => s.style === 'retrigger')?.text).toBe('Retrigger');
+    expect(secondLine('gold_rush').find((s) => s.style === 'money')?.text).toBe('$3');
+  });
+
   test('trail guide tooltip shows current hand level', () => {
     setupGame();
     const def = getTrailGuideDefById('tg_pair')!;
@@ -1664,8 +1753,8 @@ describe('consumable display context', () => {
     bumpAllSellValues(19);
     const def = getSupplyDefById('trade')!;
     const rows = def.display(null, getItemDisplayContext());
-    expect(rows.tooltip[0]?.[0]?.text).toBe('Current payout: $50');
-    expect(rows.tooltip[1]?.[0]?.text).toContain('cap $50');
+    expect(rows.tooltip[0]?.find((s) => s.style === 'money')?.text).toBe('$50');
+    expect(rows.tooltip[1]?.map((s) => s.text).join(' ')).toContain('capped at $50');
   });
 
   test('trade tooltip includes cursed equipment sell value', () => {
@@ -1673,7 +1762,7 @@ describe('consumable display context', () => {
     const total = getItemDisplayContext().equipment.reduce((sum, equip) => sum + equip.sellValue, 0);
     const def = getSupplyDefById('trade')!;
     const rows = def.display(null, getItemDisplayContext());
-    expect(rows.tooltip[0]?.[0]?.text).toBe(`Current payout: $${Math.min(total, 50)}`);
+    expect(rows.tooltip[0]?.find((s) => s.style === 'money')?.text).toBe(`$${Math.min(total, 50)}`);
     expect(total).toBeGreaterThan(getItemDisplayContext().equipment[1]!.sellValue);
   });
 });

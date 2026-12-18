@@ -1,33 +1,44 @@
-// ─── ItemCard on-card hint rows ───
-
+// A small, attached plaque that moves with its card. The rack supplies the
+// actual width between neighbors, including any extra equipment slots.
 import { GameObjects, Scene } from 'phaser';
-import { UI } from '../../../game/Constants';
-import type { HintSegment } from '../../../game/ItemsSystem';
-import type { ItemDisplayResult } from '../../../game/ItemsSystem';
+import { CARD_INK, TRAIL, UI } from '../../../game/Constants';
+import type { HintSegment, ItemDisplayResult } from '../../../game/ItemsSystem';
 import type { RoundHintContext, ItemDisplayContext } from '../../../game/displayContext';
-import type { CardData, ItemCardLayout } from './itemCardTypes';
-import { getAuraHintRow, getHintMetrics, HINT_COLORS } from './itemCardHintStyles';
+import { cutRect } from '../trailArt';
+import type { ItemCard } from '../ItemCard';
+import type { ItemCardLayout } from './itemCardTypes';
+import { getAuraHintRow } from './itemCardHintStyles';
+import { cardCopy } from './cardLettering';
 
-interface RowMeasurement {
-  row: HintSegment[];
-  totalW: number;
-  rowHeight: number;
-  segments: Array<{ fontSize: number; padX: number; w: number; h: number }>;
+const H = UI.CARD_HINT;
+
+function withHintUnits(row: HintSegment[]): HintSegment[] {
+  return row.map((seg) => {
+    if (seg.style === 'miles' && /^[+-]?\d[\d,.]*$/.test(seg.text)) return { ...seg, text: seg.text + ' mi' };
+    if (row.length === 1 && (seg.style === 'mult' || seg.style === 'xmult') && /^[+x×-]\d[\d,.]*$/.test(seg.text)) {
+      return { ...seg, text: seg.text + ' Mult' };
+    }
+    return seg;
+  });
 }
 
 export class ItemCardHints {
-  private readonly scene: Scene;
-  private readonly card: GameObjects.Container;
-  private readonly layout: ItemCardLayout;
-  private readonly def: CardData;
-  private hintObjects: GameObjects.GameObject[] = [];
+  private block?: GameObjects.Container;
   private suppressHints = false;
+  private renderKey = '';
 
-  constructor(scene: Scene, card: GameObjects.Container, layout: ItemCardLayout, def: CardData) {
-    this.scene = scene;
-    this.card = card;
-    this.layout = layout;
-    this.def = def;
+  constructor(
+    private readonly scene: Scene,
+    private readonly card: ItemCard,
+    private readonly layout: ItemCardLayout,
+  ) {}
+
+  get overhang(): number {
+    return this.block ? this.block.y + this.block.height - this.layout.cardH / 2 : 0;
+  }
+
+  get width(): number {
+    return this.block?.width ?? 0;
   }
 
   setSuppressHints(suppress: boolean): void {
@@ -36,127 +47,57 @@ export class ItemCardHints {
   }
 
   clear(): void {
-    for (const obj of this.hintObjects) obj.destroy();
-    this.hintObjects = [];
+    this.block?.destroy();
+    this.block = undefined;
+    this.renderKey = '';
   }
 
-  private measureRow(row: HintSegment[], scale: number, segGap: number): RowMeasurement | null {
-    if (!row || row.length === 0) return null;
-
-    let totalW = 0;
-    let rowHeight = 0;
-    const segments: RowMeasurement['segments'] = [];
-    for (const seg of row) {
-      const metrics = getHintMetrics(seg, scale);
-      const hasBg = HINT_COLORS[seg.style]?.bg !== undefined;
-      const tmpText = this.scene.add.text(0, 0, seg.text, {
-        fontFamily: 'sans-serif',
-        fontSize: `${metrics.fontSize}px`,
-      });
-      const tw = tmpText.width;
-      const th = tmpText.height;
-      tmpText.destroy();
-      const segW = hasBg ? tw + metrics.padX * 2 : tw;
-      const segH = hasBg ? th + metrics.padY * 2 : th;
-      segments.push({ fontSize: metrics.fontSize, padX: metrics.padX, w: segW, h: segH });
-      totalW += segW;
-      rowHeight = Math.max(rowHeight, segH);
-    }
-    totalW += segGap * (row.length - 1);
-    return { row, totalW, rowHeight, segments };
-  }
-
-  /** Render or update the hint rows below the card */
   update(
     round: RoundHintContext | null,
     player: ItemDisplayContext,
-    resolveDisplay: (round: RoundHintContext | null, player: ItemDisplayContext) => ItemDisplayResult,
+    resolve: (round: RoundHintContext | null, player: ItemDisplayContext) => ItemDisplayResult,
+    maxWidth: number = this.layout.cardW,
   ): void {
-    if (!this.scene) return;
     if (this.suppressHints) return;
-    if (!this.def.aura && resolveDisplay(round, player).hint.length === 0) return;
-
-    const baseRows = resolveDisplay(round, player).hint;
-    const auraRow = getAuraHintRow(this.def.aura?.id);
-    const rows = [...(baseRows || [])];
-    if (auraRow) rows.push(auraRow);
-    if (rows.length === 0) return;
-
+    const rows = resolve(round, player).hint.filter((row) => row.length);
+    const aura = getAuraHintRow(this.card.def.aura?.id);
+    if (aura) rows.push(aura);
+    const width = Math.floor(Math.min(maxWidth, this.layout.cardW * H.BOOST));
+    const key = JSON.stringify([rows, width]);
+    if (key === this.renderKey) return;
     this.clear();
+    this.renderKey = key;
+    if (!rows.length || width <= H.PAD * 2) return;
 
-    const scale = this.layout.cardScale;
-    const chipRadius = 3 * scale;
-    const rowGap = Math.round(UI.CARD_HINT_ROW_GAP * scale);
-    const pad = Math.round(UI.CARD_HINT_BG_PAD * scale);
-    const bgRadius = Math.round(UI.CARD_HINT_BG_RADIUS * scale);
-    const segGap = Math.round(3 * scale);
+    const copy = rows.map((row) => cardCopy(this.scene, withHintUnits(row), width - H.PAD * 2, 'hint'));
+    const copyHeight = copy.reduce((height, row) => height + row.height, 0) + (copy.length - 1) * H.GAP_Y;
+    const height = Math.ceil(copyHeight + H.PAD * 2);
+    const fit = Math.min(1, (UI.RUN.RACK_HINT_H + H.OVERLAP) / height);
+    const overlap = Math.max(H.INSET, height * fit - UI.RUN.RACK_HINT_H);
+    const y = this.layout.cardH / 2 - overlap;
+    const block = this.scene.add.container(0, y);
+    this.block = block;
+    this.card.add(block);
 
-    const measuredRows: RowMeasurement[] = [];
-    for (const row of rows) {
-      const measured = this.measureRow(row, scale, segGap);
-      if (measured) measuredRows.push(measured);
-    }
-    if (measuredRows.length === 0) return;
+    const bg = this.scene.add.graphics();
+    const left = -Math.floor(width / 2);
+    const h = Math.ceil(height * fit);
+    block.setSize(width, h);
+    bg.fillStyle(TRAIL.SHADE, 0.6);
+    cutRect(bg, left, 2, width, h + 1, H.CORNER);
+    bg.fillStyle(CARD_INK.BRONZE);
+    cutRect(bg, left, 0, width, h, H.CORNER);
+    bg.fillStyle(CARD_INK.PLATE);
+    cutRect(bg, left + 1, 1, width - 2, h - 2, H.CORNER - 1);
+    bg.fillStyle(CARD_INK.TRIM).fillRect(left + H.CORNER, 0, width - H.CORNER * 2, 1);
+    block.add(bg);
 
-    let maxRowWidth = 0;
-    let totalContentHeight = 0;
-    for (let i = 0; i < measuredRows.length; i++) {
-      maxRowWidth = Math.max(maxRowWidth, measuredRows[i].totalW);
-      totalContentHeight += measuredRows[i].rowHeight;
-      if (i < measuredRows.length - 1) totalContentHeight += rowGap;
-    }
-
-    const blockW = maxRowWidth + pad * 2;
-    const blockH = totalContentHeight + pad * 2;
-    const cardBottom = this.layout.cardH / 2;
-    const rowCount = measuredRows.length;
-    let blockTopY: number;
-    if (rowCount === 1) {
-      blockTopY = cardBottom + Math.round(UI.CARD_HINT_SINGLE_LINE_GAP * scale);
-    } else {
-      const aboveRatio = rowCount === 2 ? UI.CARD_HINT_TWO_ROW_ABOVE_RATIO : UI.CARD_HINT_THREE_ROW_ABOVE_RATIO;
-      blockTopY = cardBottom - blockH * aboveRatio;
-    }
-
-    const panelBg = this.scene.add.graphics();
-    panelBg.fillStyle(UI.CARD_HINT_BG_COLOR, UI.CARD_HINT_BG_ALPHA);
-    panelBg.fillRoundedRect(-blockW / 2, blockTopY, blockW, blockH, bgRadius);
-    this.card.add(panelBg);
-    this.hintObjects.push(panelBg);
-
-    let currentY = blockTopY + pad;
-    for (let r = 0; r < measuredRows.length; r++) {
-      const { row, totalW, rowHeight, segments } = measuredRows[r];
-      const rowY = currentY + rowHeight / 2;
-
-      let curX = -totalW / 2;
-      for (let i = 0; i < row.length; i++) {
-        const seg = row[i];
-        const colors = HINT_COLORS[seg.style] ?? HINT_COLORS.text;
-        const { w: segW, h: segH, fontSize, padX } = segments[i];
-        const hasBg = colors.bg !== undefined;
-
-        if (hasBg) {
-          const chipG = this.scene.add.graphics();
-          chipG.fillStyle(colors.bg!, 0.9);
-          chipG.fillRoundedRect(curX, rowY - segH / 2, segW, segH, chipRadius);
-          this.card.add(chipG);
-          this.hintObjects.push(chipG);
-        }
-
-        const segText = this.scene.add
-          .text(curX + (hasBg ? padX : segW / 2), rowY, seg.text, {
-            fontFamily: 'sans-serif',
-            fontSize: `${fontSize}px`,
-            color: colors.text,
-          })
-          .setOrigin(hasBg ? 0 : 0.5, 0.5);
-        this.card.add(segText);
-        this.hintObjects.push(segText);
-
-        curX += segW + segGap;
-      }
-      currentY += rowHeight + rowGap;
+    const content = this.scene.add.container(0, 0).setScale(fit);
+    block.add(content);
+    let top = H.PAD;
+    for (const row of copy) {
+      row.draw(content, 0, top);
+      top += row.height + H.GAP_Y;
     }
   }
 

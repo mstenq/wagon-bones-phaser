@@ -1,10 +1,9 @@
 // ─── TagStack ───
-// Renders pending trail tag icons stacked vertically above the dice pouch.
+// Renders pending trail tag icons in a reserved column beside the inventory.
 // Each tag is a small colored badge with a tooltip on hover.
 
-import * as Phaser from 'phaser';
-import { GameObjects, Scene } from 'phaser';
-import { COLORS, TEXT_COLORS, FONTS, UI, TAG_STACK } from '../../game/Constants';
+import { GameObjects, Scene, type Input } from 'phaser';
+import { COLORS, UI, TAG_STACK } from '../../game/Constants';
 import { getTagDisplayContext } from '../../game/displayContext';
 import { getRunState, runStore } from '../../game/store/runStore';
 import { selectTagStackModel } from '../../game/store/selectors/uiSelectors';
@@ -14,9 +13,9 @@ import { bindGameObject } from '../store/subscribe';
 import { createCornerBadge, CORNER_COUNT_BADGE_LAYOUT, layoutCornerBadge } from './CornerBadge';
 import { addTrailTagBadgeIcon, drawTrailTagBadgeBackground } from './TrailTagBadge';
 
-const TOOLTIP_GAP = 8;
+import { TagTooltip } from './TagTooltip';
 
-const { BADGE_SIZE, BADGE_GAP, TOOLTIP_WIDTH, POUCH_CLEARANCE } = TAG_STACK;
+const { BADGE_SIZE, BADGE_GAP } = TAG_STACK;
 
 function tagStackEquality(
   a: ReturnType<typeof selectTagStackModel>,
@@ -32,16 +31,20 @@ function tagStackEquality(
 
 export class TagStack extends GameObjects.Container {
   private badges: GameObjects.Container[] = [];
-  private tooltip: GameObjects.Container | null = null;
-  private pouchX: number;
-  private pouchY: number;
+  private readonly tooltip = new TagTooltip();
+  private readonly left: number;
+  private readonly top: number;
+  private readonly rackH: number;
+  reservedWidth = 0;
 
-  constructor(scene: Scene, pouchX: number, pouchY: number) {
+  constructor(scene: Scene, right: number, top: number, rackH: number) {
     super(scene, 0, 0);
-    this.pouchX = pouchX;
-    this.pouchY = pouchY;
+    this.left = right - BADGE_SIZE - BADGE_GAP;
+    this.top = top;
+    this.rackH = rackH;
     scene.add.existing(this);
-    this.setDepth(150);
+    this.setDepth(UI.EQUIP_BAR_DEPTH + 1);
+    this.once('destroy', () => this.hideTooltip());
 
     bindGameObject(this, runStore, selectTagStackModel, (model) => this.renderFromModel(model), {
       equalityFn: tagStackEquality,
@@ -56,37 +59,26 @@ export class TagStack extends GameObjects.Container {
     this.hideTooltip();
 
     const { tags, twinWagonCount } = model;
-    if (tags.length === 0 && twinWagonCount === 0) return;
-
-    const stackBottom = this.pouchY - UI.POUCH_SIZE - POUCH_CLEARANCE;
-
-    for (let i = 0; i < tags.length; i++) {
-      const tag = tags[i]!;
-      const badgeY = stackBottom - (i + 1) * (BADGE_SIZE + BADGE_GAP) + BADGE_SIZE;
-      const badge = this.createBadge(tag, this.pouchX, badgeY);
-      this.badges.push(badge);
+    const count = tags.length + (twinWagonCount > 0 ? 1 : 0);
+    const reserve = count ? BADGE_SIZE + UI.RUN.GAP : 0;
+    if (this.reservedWidth !== reserve) {
+      this.reservedWidth = reserve;
+      this.emit('rack-width', reserve);
     }
-
+    if (!count) return;
+    const step = Math.min(BADGE_SIZE + BADGE_GAP, (this.rackH - BADGE_SIZE) / Math.max(1, count - 1));
+    for (const [index, tag] of tags.entries()) {
+      this.badges.push(this.createBadge(tag, this.left, this.top + index * step));
+    }
     if (twinWagonCount > 0) {
-      const twY = stackBottom - (tags.length + 1) * (BADGE_SIZE + BADGE_GAP) + BADGE_SIZE;
-      const twBadge = this.createTwinWagonBadge(twinWagonCount, this.pouchX, twY);
-      this.badges.push(twBadge);
+      this.badges.push(this.createTwinWagonBadge(twinWagonCount, this.left, this.top + tags.length * step));
     }
   }
 
-  /** Pouch anchor for fly-in animations */
   getStackAnchor(): { x: number; y: number } {
-    const model = selectTagStackModel();
-    const stackCount = model.tags.length + (model.twinWagonCount > 0 ? 1 : 0);
-    const stackBottom = this.pouchY - UI.POUCH_SIZE - POUCH_CLEARANCE;
-    const y = stackBottom - (stackCount + 1) * (BADGE_SIZE + BADGE_GAP) + BADGE_SIZE / 2;
-    return { x: this.pouchX + BADGE_SIZE / 2, y };
-  }
-
-  updatePouchPosition(pouchX: number, pouchY: number): void {
-    this.pouchX = pouchX;
-    this.pouchY = pouchY;
-    this.renderFromModel(selectTagStackModel());
+    const last = this.badges[this.badges.length - 1];
+    if (last) return { x: last.x, y: last.y };
+    return { x: this.left + BADGE_SIZE / 2, y: this.top + BADGE_SIZE / 2 };
   }
 
   private createBadge(tag: TrailTagInstance, x: number, y: number): GameObjects.Container {
@@ -105,19 +97,19 @@ export class TagStack extends GameObjects.Container {
       this.addCountBadge(container, tag.copies);
     }
 
-    container.setSize(BADGE_SIZE, BADGE_SIZE);
-    container.setInteractive(new Phaser.Geom.Rectangle(0, 0, BADGE_SIZE, BADGE_SIZE), Phaser.Geom.Rectangle.Contains);
+    const hit = this.scene.add.zone(0, 0, BADGE_SIZE, BADGE_SIZE).setInteractive({ useHandCursor: true });
+    container.add(hit);
 
-    container.on('pointerover', () => {
+    hit.on('pointerover', () => {
       drawTrailTagBadgeBackground(bg, -half, -half, BADGE_SIZE, tag.def.category, { hover: true });
       this.showTooltip(tag, cx, cy);
     });
-    container.on('pointerout', () => {
+    hit.on('pointerout', (p: Input.Pointer) => {
       drawTrailTagBadgeBackground(bg, -half, -half, BADGE_SIZE, tag.def.category);
-      this.hideTooltip();
+      if (!p.wasTouch) this.hideTooltip();
     });
 
-    container.setDepth(150);
+    container.setDepth(UI.POUCH_DEPTH);
     this.add(container);
     return container;
   }
@@ -136,13 +128,15 @@ export class TagStack extends GameObjects.Container {
 
     this.addCountBadge(container, count);
 
-    container.setSize(BADGE_SIZE, BADGE_SIZE);
-    container.setInteractive(new Phaser.Geom.Rectangle(0, 0, BADGE_SIZE, BADGE_SIZE), Phaser.Geom.Rectangle.Contains);
+    const hit = this.scene.add.zone(0, 0, BADGE_SIZE, BADGE_SIZE).setInteractive({ useHandCursor: true });
+    container.add(hit);
 
-    container.on('pointerover', () => this.showTwinWagonTooltip(count, cx, cy));
-    container.on('pointerout', () => this.hideTooltip());
+    hit.on('pointerover', () => this.showTwinWagonTooltip(count, cx, cy));
+    hit.on('pointerout', (p: Input.Pointer) => {
+      if (!p.wasTouch) this.hideTooltip();
+    });
 
-    container.setDepth(150);
+    container.setDepth(UI.POUCH_DEPTH);
     this.add(container);
     return container;
   }
@@ -155,102 +149,23 @@ export class TagStack extends GameObjects.Container {
     container.bringToTop(copyBadge.container);
   }
 
-  private tooltipX(badgeCx: number, tooltipW: number): number {
-    const half = BADGE_SIZE / 2;
-    return badgeCx - half - tooltipW - TOOLTIP_GAP;
+  private showTooltip(tag: TrailTagInstance, x: number, y: number) {
+    const context = getTagDisplayContext(getRunState(), { surveyorHand: tag.surveyorHand, copies: tag.copies });
+    this.tooltip.show(this.scene, tag.def, resolveTagDescription(tag.def, context), x, y);
   }
 
-  private centerTooltipY(badgeCy: number, tooltipH: number): number {
-    return badgeCy - tooltipH / 2;
-  }
-
-  private showTooltip(tag: TrailTagInstance, badgeCx: number, badgeCy: number): void {
-    this.hideTooltip();
-
-    const tooltipH = 60;
-    const tx = this.tooltipX(badgeCx, TOOLTIP_WIDTH);
-
-    this.tooltip = this.scene.add.container(tx, this.centerTooltipY(badgeCy, tooltipH));
-
-    const bg = this.scene.add.graphics();
-    bg.fillStyle(0x1a1a2e, 0.95);
-    bg.fillRoundedRect(0, 0, TOOLTIP_WIDTH, tooltipH, 8);
-    bg.lineStyle(1, 0x444466, 0.8);
-    bg.strokeRoundedRect(0, 0, TOOLTIP_WIDTH, tooltipH, 8);
-    this.tooltip.add(bg);
-
-    const name = this.scene.add.text(8, 6, tag.def.name, {
-      fontFamily: FONTS.HEADING,
-      fontSize: '13px',
-      color: TEXT_COLORS.GOLD,
-    });
-    this.tooltip.add(name);
-
-    const descText = resolveTagDescription(
-      tag.def,
-      getTagDisplayContext(getRunState(), { surveyorHand: tag.surveyorHand, copies: tag.copies }),
+  private showTwinWagonTooltip(count: number, x: number, y: number) {
+    const amount = count === 1 ? '1 Twin Wagon' : count + ' Twin Wagons';
+    this.tooltip.show(
+      this.scene,
+      { id: 'tag_twin_wagon', name: 'Twin Wagon' },
+      amount + ' stacked. Your next tag is duplicated ×' + (count + 1) + '.',
+      x,
+      y,
     );
-    const desc = this.scene.add.text(8, 24, descText, {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '10px',
-      color: TEXT_COLORS.SECONDARY,
-      wordWrap: { width: TOOLTIP_WIDTH - 16 },
-    });
-    this.tooltip.add(desc);
-
-    const actualH = Math.max(tooltipH, desc.y + desc.height + 8);
-    bg.clear();
-    bg.fillStyle(0x1a1a2e, 0.95);
-    bg.fillRoundedRect(0, 0, TOOLTIP_WIDTH, actualH, 8);
-    bg.lineStyle(1, 0x444466, 0.8);
-    bg.strokeRoundedRect(0, 0, TOOLTIP_WIDTH, actualH, 8);
-
-    this.tooltip.setY(this.centerTooltipY(badgeCy, actualH));
-
-    this.tooltip.setDepth(200);
-    this.add(this.tooltip);
   }
 
-  private showTwinWagonTooltip(count: number, badgeCx: number, badgeCy: number): void {
-    this.hideTooltip();
-
-    const tooltipW = 180;
-    const tooltipH = 50;
-    const tx = this.tooltipX(badgeCx, tooltipW);
-
-    this.tooltip = this.scene.add.container(tx, this.centerTooltipY(badgeCy, tooltipH));
-
-    const bg = this.scene.add.graphics();
-    bg.fillStyle(0x1a1a2e, 0.95);
-    bg.fillRoundedRect(0, 0, tooltipW, tooltipH, 8);
-    bg.lineStyle(1, 0x444466, 0.8);
-    bg.strokeRoundedRect(0, 0, tooltipW, tooltipH, 8);
-    this.tooltip.add(bg);
-
-    const name = this.scene.add.text(8, 6, 'Twin Wagon', {
-      fontFamily: FONTS.HEADING,
-      fontSize: '13px',
-      color: '#ffdd44',
-    });
-    this.tooltip.add(name);
-
-    const stackLabel = count === 1 ? '1 Twin Wagon stacked' : `${count} Twin Wagons stacked`;
-    const desc = this.scene.add.text(8, 24, `${stackLabel}. Next tag earned is duplicated ×${count + 1}`, {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '10px',
-      color: TEXT_COLORS.SECONDARY,
-      wordWrap: { width: tooltipW - 16 },
-    });
-    this.tooltip.add(desc);
-
-    this.tooltip.setDepth(200);
-    this.add(this.tooltip);
-  }
-
-  private hideTooltip(): void {
-    if (this.tooltip) {
-      this.tooltip.destroy();
-      this.tooltip = null;
-    }
+  private hideTooltip() {
+    this.tooltip.hide();
   }
 }

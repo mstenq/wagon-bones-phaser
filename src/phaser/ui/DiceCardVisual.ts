@@ -1,5 +1,5 @@
 import { GameObjects, Scene } from 'phaser';
-import { FONTS, UI } from '../../game/Constants';
+import { FONTS, UI, DICE, TRAIL } from '../../game/Constants';
 import type { Die } from '../../game/types';
 import type { CardTemplate } from '../../data/items';
 import diceEnhancements from '../../data/dice_enhancements';
@@ -46,17 +46,23 @@ export function addDiceCardVisual(
   const enhInfo = die.enhancement ? ENHANCEMENT_INFO.get(die.enhancement) : null;
   const enhName = enhInfo ? enhInfo.name : 'Standard';
 
+  const P = UI.PACK;
   const titleText = scene.add
-    .text(0, -cardHeight / 2 + 16, enhName, {
+    .text(0, cardHeight * (P.DICE_TITLE - 0.5), enhName, {
       fontFamily: FONTS.HEADING,
-      fontSize: '15px',
-      color: '#d8dbe8',
+      fontSize: P.DICE_TEXT + 'px',
+      resolution: 2,
+      color: TRAIL.TEXT,
       align: 'center',
     })
-    .setOrigin(0.5, 0);
+    .setOrigin(0.5);
+  titleText.setScale(
+    Math.min(1, (cardWidth - P.LABEL_PAD) / titleText.width, (cardHeight * P.DICE_TITLE) / titleText.height),
+  );
   parent.add(titleText);
 
-  const diceSprite = new DiceSprite(scene, 0, -8, die, { showAuraLabel });
+  const diceSprite = new DiceSprite(scene, 0, cardHeight * (P.DICE_Y - 0.5), die, { showAuraLabel });
+  diceSprite.setScale(Math.min(1, (cardWidth * P.DICE_FIT) / DICE.SIZE));
   if (!interactive) {
     diceSprite.disableInteractive();
   }
@@ -67,13 +73,15 @@ export function addDiceCardVisual(
     const stickerInfo = STICKER_INFO.get(die.sticker);
     const stickerLabel = stickerInfo ? stickerInfo.name : die.sticker.replace(/_/g, ' ');
     stickerText = scene.add
-      .text(0, cardHeight / 2 - 12, stickerLabel, {
+      .text(0, cardHeight * (P.DICE_FOOT - 0.5), stickerLabel, {
         fontFamily: FONTS.PRIMARY,
-        fontSize: '11px',
-        color: '#c2c6d8',
+        fontSize: UI.FRONTIER.KICKER + 'px',
+        resolution: 2,
+        color: TRAIL.GOLD,
         align: 'center',
       })
-      .setOrigin(0.5, 1);
+      .setOrigin(0.5);
+    stickerText.setScale(Math.min(1, (cardWidth * 0.72) / stickerText.width));
     parent.add(stickerText);
   }
 

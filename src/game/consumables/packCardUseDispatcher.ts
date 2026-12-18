@@ -6,6 +6,7 @@ import { createFrontierConsumableDef, createSupplyConsumableDef, createTrailGuid
 import { getRunState } from '../store';
 import { resolveEquipmentList } from '../store/resolve';
 import { selectEquipmentSlotsFree } from '../store/selectors/runSelectors';
+import { hasRoomForCreatedEquipment } from './consumableUseContext';
 
 import trailGuidesData from '../../data/trail_guides';
 import supplyCardsData from '../../data/supply_cards';
@@ -33,10 +34,7 @@ export function canAcquirePackCardItem(item: PackItem, run = getRunState()): boo
     if (item.equipmentDef.aura?.id === 'ghost') return true;
     return selectEquipmentSlotsFree(run) > 0;
   }
-  if (item.instantEffect?.type === 'CREATE_EQUIPMENT') {
-    return selectEquipmentSlotsFree(run) > 0;
-  }
-  return true;
+  return hasRoomForCreatedEquipment(item, run);
 }
 
 export function resolvePackCardUse(item: PackItem, ctx: PackCardUseContext): PackCardUseResult {
@@ -45,14 +43,11 @@ export function resolvePackCardUse(item: PackItem, ctx: PackCardUseContext): Pac
   let consumableResult: UseConsumableResult | undefined;
   let feedbackText: string | undefined;
 
-  if (item.diceSelection) {
+  if (item.diceSelection || !canAcquirePackCardItem(item, run)) {
     return { status: 'blocked' };
   }
 
   if (item.category === 'equipment' && item.equipmentDef) {
-    if (!canAcquirePackCardItem(item, run)) {
-      return { status: 'blocked' };
-    }
     const instance = gameFacade.pack.acquireEquipment(item.equipmentDef, item.equipmentPreview?.modifiers);
     gameFacade.pack.addEquipmentInstance(instance);
     equipmentPopInCount = 1;
@@ -106,9 +101,6 @@ export function resolvePackCardUse(item: PackItem, ctx: PackCardUseContext): Pac
   }
 
   if (item.instantEffect) {
-    if (!canAcquirePackCardItem(item, run)) {
-      return { status: 'blocked' };
-    }
     const instantResult = gameFacade.pack.applyInstantEffect(item.instantEffect);
     equipmentPopInCount = Math.max(
       equipmentPopInCount,

@@ -22,12 +22,12 @@ export type HintStyle =
   | 'miles' // blue text — distance/miles values
   | 'mult' // red rounded-rect background, white text — multiplier chips
   | 'xmult' // red rounded-rect background, white text — xMult values
-  | 'retrigger' // purple text — retrigger labels/values
-  | 'odds' // green text — probability displays like "1 in 6"
-  | 'inactive' // gray text — "Inactive" when condition not met
+  | 'retrigger' // repeat symbol and label
+  | 'odds' // clover and probability, e.g. "1 in 6"
+  | 'inactive' // muted status when the condition is unmet
   | 'condition' // amber text — activation requirement label
   | 'active' // bright green text — "Active!" when condition is met
-  | 'money' // gold text — dollar amounts
+  | 'money' // coin and dollar amount
   | 'text' // default light text — plain labels
   | 'aura_fire' // fire aura label (orange-red)
   | 'aura_arcane' // arcane aura label (cyan)
@@ -45,6 +45,8 @@ export interface HintSegment {
 export interface ItemDisplayResult {
   hint: HintSegment[][];
   tooltip: HintSegment[][];
+  /** Separate from the base effect so the UI can show the signature profession's portrait. */
+  professionBonus?: HintSegment[];
 }
 
 import type { ItemDisplayContext, RoundHintContext } from '../game/displayContextTypes';
@@ -52,7 +54,7 @@ import { handTypeContains } from '../game/handContainment';
 import { HandType, type EquipmentModifier } from '../game/types';
 import {
   getGravityModeFace,
-  getLoadedDiceMultiplier,
+  formatLoadedOddsLabel,
   formatGravityOddsLabel,
   resolveCopyTarget,
 } from '../game/equipmentUtils';
@@ -105,9 +107,7 @@ const text = (t: string, size: HintSize = 'md'): HintSegment => segment(t, 'text
 
 /** Format odds display accounting for Loaded Dice multiplier */
 const oddsDisplay = (chance: [number, number], player: ItemDisplayContext, size: HintSize = 'md'): HintSegment => {
-  const ldm = getLoadedDiceMultiplier(player.equipment);
-  const effectiveNum = chance[0] * ldm;
-  return odds(`${effectiveNum} in ${chance[1]}`, size);
+  return odds(formatLoadedOddsLabel(chance[0], chance[1], player.equipment), size);
 };
 
 const findOwnedEquip = (player: ItemDisplayContext, id: string) => player.equipment.find((e) => e.def.id === id);
@@ -123,7 +123,7 @@ function missingDiceDisplay(player: ItemDisplayContext, perDie: number, reward: 
   return {
     hint,
     tooltip: [
-      [rewardSeg(`+${perDie}`), text(` ${rewardWord} for each dice below the collection's starting size`)],
+      [rewardSeg(`+${perDie}`), text(` ${rewardWord} for each die below the collection's starting size`)],
       [text('Currently: '), rewardSeg(`+${missing * perDie}`)],
     ],
   };
@@ -151,6 +151,10 @@ function handContains(played: HandType | null, required: HandType): boolean {
 }
 
 // ─── Item Definitions ───
+
+const luckyNumberParams = { value: 2, professionOverrides: { cult_leader: { value: 3 } } };
+const gamblersCupParams = { chance: [1, 6], professionOverrides: { gambler: { chance: [1, 3] } } };
+const wantedPosterParams = { value: 4, professionOverrides: { hunter: { value: 8 } } };
 
 const items: ItemDef[] = [
   {
@@ -183,7 +187,7 @@ const items: ItemDef[] = [
         round && handContains(round.currentHandType, HandType.PAIR)
           ? [[mult('+8'), condition(HAND_NAMES.PAIR)], [active('Active!')]]
           : [[mult('+8'), condition(HAND_NAMES.PAIR)], [inactive('Inactive')]],
-      tooltip: [[text('If played hand contains a'), condition(HAND_NAMES.PAIR), mult('+8'), text('mult')]],
+      tooltip: [[mult('+8'), text('mult if your hand contains'), condition(HAND_NAMES.PAIR), text('.')]],
     }),
   },
   {
@@ -199,7 +203,7 @@ const items: ItemDef[] = [
         round && handContains(round.currentHandType, HandType.THREE_OF_A_KIND)
           ? [[mult('+12'), condition(HAND_NAMES.THREE_OF_A_KIND, 'sm')], [active('Active!', 'sm')]]
           : [[mult('+12'), condition(HAND_NAMES.THREE_OF_A_KIND, 'sm')], [inactive('Inactive', 'sm')]],
-      tooltip: [[text('If played hand contains'), condition(HAND_NAMES.THREE_OF_A_KIND), mult('+12'), text('mult')]],
+      tooltip: [[mult('+12'), text('mult if your hand contains'), condition(HAND_NAMES.THREE_OF_A_KIND), text('.')]],
     }),
   },
   {
@@ -215,7 +219,7 @@ const items: ItemDef[] = [
         round && handContains(round.currentHandType, HandType.TWO_PAIR)
           ? [[mult('+10'), condition(HAND_NAMES.TWO_PAIR, 'sm')], [active('Active!', 'sm')]]
           : [[mult('+10'), condition(HAND_NAMES.TWO_PAIR, 'sm')], [inactive('Inactive', 'sm')]],
-      tooltip: [[text('If played hand contains'), condition(HAND_NAMES.TWO_PAIR), mult('+10'), text('mult')]],
+      tooltip: [[mult('+10'), text('mult if your hand contains'), condition(HAND_NAMES.TWO_PAIR), text('.')]],
     }),
   },
   {
@@ -231,7 +235,7 @@ const items: ItemDef[] = [
         round && handContains(round.currentHandType, HandType.PAIR)
           ? [[miles('+50'), condition(HAND_NAMES.PAIR, 'sm')], [active('Active!', 'sm')]]
           : [[miles('+50'), condition(HAND_NAMES.PAIR, 'sm')], [inactive('Inactive', 'sm')]],
-      tooltip: [[text('If played hand contains'), condition(HAND_NAMES.PAIR), miles('+50'), text('miles')]],
+      tooltip: [[miles('+50'), text('miles if your hand contains'), condition(HAND_NAMES.PAIR), text('.')]],
     }),
   },
   {
@@ -247,7 +251,7 @@ const items: ItemDef[] = [
         round && handContains(round.currentHandType, HandType.THREE_OF_A_KIND)
           ? [[miles('+100'), condition(HAND_NAMES.THREE_OF_A_KIND, 'xs')], [active('Active!')]]
           : [[miles('+100'), condition(HAND_NAMES.THREE_OF_A_KIND, 'xs')], [inactive('Inactive')]],
-      tooltip: [[text('If played hand contains'), condition(HAND_NAMES.THREE_OF_A_KIND), miles('+100'), text('miles')]],
+      tooltip: [[miles('+100'), text('miles if your hand contains'), condition(HAND_NAMES.THREE_OF_A_KIND), text('.')]],
     }),
   },
   {
@@ -304,8 +308,8 @@ const items: ItemDef[] = [
       const isActive = round.rerollsRemaining === 0;
       return {
         hint: isActive
-          ? [[mult('+15'), condition(`${round.rerollsRemaining}/0 rerolls`)], [active('Active!')]]
-          : [[mult('+15'), condition(`${round.rerollsRemaining}/0 rerolls`)], [inactive('Inactive')]],
+          ? [[mult('+15'), condition(`${round.rerollsRemaining} rerolls`)], [active('Active!')]]
+          : [[mult('+15'), condition(`${round.rerollsRemaining} rerolls`)], [inactive('Inactive')]],
         tooltip: [[mult('+15'), text('mult when'), condition('0 rerolls remaining')]],
       };
     },
@@ -398,7 +402,8 @@ const items: ItemDef[] = [
       );
       return {
         hint: [[money(`+$${amount}`)], [text('at end of round', 'sm')]],
-        tooltip: [[text('Earn'), money('$4'), text('at end of round. Jesse Rawlins (Outlaw) earns'), money('$12')]],
+        tooltip: [[text('Earn'), money('$4'), text('at the end of each round.')]],
+        professionBonus: [text('Earn'), money('$12'), text('instead.')],
       };
     },
   },
@@ -626,19 +631,10 @@ const items: ItemDef[] = [
       return {
         hint,
         tooltip: [
-          [
-            text('Item gains '),
-            mult('+2'),
-            text(' mult if played hand contains '),
-            condition(HAND_NAMES.TWO_PAIR),
-            text('. Victor Hale (Con Artist) gains '),
-            mult('+4'),
-            text(' mult if played hand contains '),
-            condition(HAND_NAMES.TWO_PAIR),
-            text('.'),
-          ],
-          [text('Currently: '), mult(`+${m}`)],
+          [text('Gains'), mult('+2'), text('mult when a hand contains'), condition(HAND_NAMES.TWO_PAIR), text('.')],
+          [text('Currently:'), mult(`+${m}`)],
         ],
+        professionBonus: [text('Gains'), mult('+4'), text('mult instead.')],
       };
     },
   },
@@ -649,27 +645,25 @@ const items: ItemDef[] = [
     cost: 8,
     rarity: 'rare',
     effectType: 'LUCKY_NUMBER_PIP_XMULT',
-    effectParams: {
-      value: 2,
-      professionOverrides: { cult_leader: { value: 3 } },
-    },
+    effectParams: luckyNumberParams,
     initialState: { pip: 7 },
     display: (_round, player) => {
       const equip = findOwnedEquip(player, 'lucky_number');
       const pip = equip?.state.pip ?? 7;
-      const xVal = resolveEffectParam<number>(equip?.def.effectParams ?? { value: 2 }, 'value', player.professionId);
-      const hint = [[mult(`x${xVal}`), condition(`per ${pip}`)]];
+      const params = equip?.def.effectParams ?? luckyNumberParams;
+      const value = resolveEffectParam<number>(params, 'value', player.professionId);
+      const bonus = resolveEffectParam<number>(params, 'value', 'cult_leader');
       return {
-        hint,
+        hint: [[mult(`x${value}`), condition(`per ${pip}`)]],
         tooltip: [
           [
-            text('Each played '),
+            mult(`x${params.value}`),
+            text('mult for each scored'),
             condition(String(pip)),
-            text(' gives '),
-            mult(`x${xVal}`),
-            text(' mult when scored. Number changes each round.'),
+            text('. The number changes each round.'),
           ],
         ],
+        professionBonus: [mult(`x${bonus}`), text('mult instead.')],
       };
     },
   },
@@ -715,7 +709,9 @@ const items: ItemDef[] = [
           : [[inactive('Expired', 'sm')]];
       return {
         hint,
-        tooltip: [[text('Retrigger all dice played for the next '), condition('10 days'), text(' of travel')]],
+        tooltip: [
+          [retrigger('Retrigger'), text('all dice played for the next '), condition('10 days'), text(' of travel')],
+        ],
       };
     },
   },
@@ -1045,7 +1041,7 @@ const items: ItemDef[] = [
     effectParams: { value: 1 },
     display: (_round, _player) => ({
       hint: [[retrigger('Retrigger')], [condition('played/held', 'sm')]],
-      tooltip: [[text('Retriggers all played dice, and all held in hand effects')]],
+      tooltip: [[retrigger('Retrigger'), text('all played dice and all held-in-hand effects.')]],
     }),
   }, // ─── Phase 3 Items ───
   {
@@ -1061,9 +1057,7 @@ const items: ItemDef[] = [
         round && handContains(round.currentHandType, HandType.TWO_PAIR)
           ? [[miles('+80'), condition(HAND_NAMES.TWO_PAIR, 'xs')], [active('Active!')]]
           : [[miles('+80'), condition(HAND_NAMES.TWO_PAIR, 'xs')], [inactive('Inactive')]],
-      tooltip: [
-        [text('If played hand contains '), condition(HAND_NAMES.TWO_PAIR), text(' '), miles('+80'), text(' miles')],
-      ],
+      tooltip: [[miles('+80'), text('miles if your hand contains'), condition(HAND_NAMES.TWO_PAIR), text('.')]],
     }),
   },
   {
@@ -1079,15 +1073,7 @@ const items: ItemDef[] = [
         round && handContains(round.currentHandType, HandType.FOUR_STRAIGHT)
           ? [[miles('+80'), condition(HAND_NAMES.FOUR_STRAIGHT, 'sm')], [active('Active!', 'sm')]]
           : [[miles('+80'), condition(HAND_NAMES.FOUR_STRAIGHT, 'sm')], [inactive('Inactive', 'sm')]],
-      tooltip: [
-        [
-          text('If played hand contains a '),
-          condition(HAND_NAMES.FOUR_STRAIGHT),
-          text(' '),
-          miles('+80'),
-          text(' miles'),
-        ],
-      ],
+      tooltip: [[miles('+80'), text('miles if your hand contains'), condition(HAND_NAMES.FOUR_STRAIGHT), text('.')]],
     }),
   },
   {
@@ -1103,15 +1089,7 @@ const items: ItemDef[] = [
         round && handContains(round.currentHandType, HandType.FIVE_STRAIGHT)
           ? [[miles('+100'), condition(HAND_NAMES.FIVE_STRAIGHT, 'sm')], [active('Active!', 'sm')]]
           : [[miles('+100'), condition(HAND_NAMES.FIVE_STRAIGHT, 'sm')], [inactive('Inactive', 'sm')]],
-      tooltip: [
-        [
-          text('If played hand contains a '),
-          condition(HAND_NAMES.FIVE_STRAIGHT),
-          text(' '),
-          miles('+100'),
-          text(' miles'),
-        ],
-      ],
+      tooltip: [[miles('+100'), text('miles if your hand contains'), condition(HAND_NAMES.FIVE_STRAIGHT), text('.')]],
     }),
   },
   {
@@ -1124,7 +1102,7 @@ const items: ItemDef[] = [
     effectParams: { value: 1 },
     display: (_round, _player) => ({
       hint: [[retrigger('Retrigger')], [condition('held dice', 'sm')]],
-      tooltip: [[text('Retrigger all dice held in hand')]],
+      tooltip: [[retrigger('Retrigger'), text('all dice held in hand.')]],
     }),
   },
   {
@@ -1145,14 +1123,13 @@ const items: ItemDef[] = [
         hint,
         tooltip: [
           [
-            text('When starting round, destroy equipment to right and add '),
+            text('At round start, destroy the equipment on the right and gain'),
             mult('2×'),
-            text(' its sell value as mult. Eliza Blackwood (Witch) gets '),
-            mult('4×'),
-            text('.'),
+            text('its sell value as mult.'),
           ],
-          [text('Currently: '), mult(`+${m}`)],
+          [text('Currently:'), mult(`+${m}`)],
         ],
+        professionBonus: [text('Gain'), mult('4×'), text('its sell value instead.')],
       };
     },
   },
@@ -1227,13 +1204,8 @@ const items: ItemDef[] = [
           : [[money(`-$${debt} max`)], [text('debt limit', 'sm')]];
       return {
         hint,
-        tooltip: [
-          [
-            text('Go up to '),
-            money('$20'),
-            text(' in debt. When Charles Whitlock (Banker) sells this item, his debt is wiped clean.'),
-          ],
-        ],
+        tooltip: [[text('Go up to'), money('$20'), text('in debt.')]],
+        professionBonus: [text('Selling this clears your debt.')],
       };
     },
   },
@@ -1255,12 +1227,13 @@ const items: ItemDef[] = [
         hint,
         tooltip: [
           [
-            odds('1 in 4'),
-            text(' chance to get a supply card when a 1 is scored. Abigail Turner (Merchant) has a '),
-            odds('1 in 2'),
-            text(' chance.'),
+            oddsDisplay(resolveChance(p, null), player),
+            text('chance to get a supply card for each scored'),
+            condition('1'),
+            text('.'),
           ],
         ],
+        professionBonus: [text('Chance increases to'), oddsDisplay(resolveChance(p, 'merchant'), player), text('.')],
       };
     },
   },
@@ -1300,7 +1273,7 @@ const items: ItemDef[] = [
         round && round.day >= round.maxDays
           ? [[retrigger('Retrigger', 'xs'), condition('scored dice', 'xs')], [active('Active!', 'sm')]]
           : [[retrigger('Retrigger', 'xs'), condition('scored dice', 'xs')], [inactive('Inactive', 'sm')]],
-      tooltip: [[text('Retrigger all played dice on final day of round')]],
+      tooltip: [[retrigger('Retrigger'), text('all played dice on the last day of the round.')]],
     }),
   },
   {
@@ -1377,7 +1350,9 @@ const items: ItemDef[] = [
     effectParams: { pips: [1, 11] },
     display: (_round, _player) => ({
       hint: [[retrigger('Retrigger')], [condition('1s and 11s', 'sm')]],
-      tooltip: [[text('Retrigger each held or played 1 and 11')]],
+      tooltip: [
+        [retrigger('Retrigger'), text('each held or played'), condition('1'), text('and'), condition('11'), text('.')],
+      ],
     }),
   },
   {
@@ -1391,16 +1366,13 @@ const items: ItemDef[] = [
     display: (_round, player) => {
       const p = { chance: [1, 2], value: 2, professionOverrides: { prospector: { chance: [1, 1] } } };
       const chance = resolveChance(p, player.professionId);
-      const hint =
-        chance[0] >= chance[1]
-          ? [[money('$2 '), oddsDisplay([1, 1], player, 'sm')], [condition('enhanced die', 'sm')]]
-          : [[money('$2 '), oddsDisplay(chance, player, 'sm')], [condition('enhanced die', 'sm')]];
+      const hint = [[money('$2'), oddsDisplay(chance, player, 'sm')], [condition('enhanced die', 'sm')]];
       return {
         hint,
         tooltip: [
-          [odds('1 in 2'), text('chance to give'), money('$2'), text('when an enhanced die scores.')],
-          [text('Davis Holler (Prospector) has a guaranteed chance.')],
+          [oddsDisplay([1, 2], player), text('chance to earn'), money('$2'), text('when an enhanced die scores.')],
         ],
+        professionBonus: [text('The payout is'), active('guaranteed'), text('.')],
       };
     },
     unlockCondition: unlockAnyEnhanced,
@@ -1447,15 +1419,15 @@ const items: ItemDef[] = [
         hint,
         tooltip: [
           [
+            text('Gains'),
             mult('+1'),
-            text(
-              ' mult per hand played without scoring a 6. Scoring a 6 resets mult to 0. Isaac Granger (Demon Hunter) gets ',
-            ),
-            mult('+2'),
-            text(' per hand.'),
+            text('mult per hand without a scored'),
+            condition('6'),
+            text('. Scoring a 6 resets this bonus.'),
           ],
-          [text('Currently: '), mult(`+${m}`)],
+          [text('Currently:'), mult(`+${m}`)],
         ],
+        professionBonus: [text('Gains'), mult('+2'), text('mult per hand instead.')],
       };
     },
   },
@@ -1472,14 +1444,8 @@ const items: ItemDef[] = [
       const hint = [[oddsDisplay(resolveChance(p, player.professionId), player)], [condition('upgrade hand', 'sm')]];
       return {
         hint,
-        tooltip: [
-          [
-            odds('1 in 4'),
-            text(' chance to upgrade trail knowledge of hand type played. '),
-            odds('1 in 2'),
-            text(' chance if used by Elias Mercer (Surveyor).'),
-          ],
-        ],
+        tooltip: [[oddsDisplay([1, 4], player), text('chance to level up the hand type you play.')]],
+        professionBonus: [text('Chance increases to'), oddsDisplay(resolveChance(p, 'surveyor'), player), text('.')],
       };
     },
   },
@@ -1499,10 +1465,10 @@ const items: ItemDef[] = [
       return {
         hint: [[mult(`x${xm.toFixed(1)}`)], [condition('per guide used', 'xs')]],
         tooltip: [
-          [text('Gain '), mult('x0.1'), text('mult for every trail guide used.')],
-          [text('Caleb Winters (Scout) gains '), mult('x0.2'), text('mult for every trail guide used.')],
-          [text('Currently: '), mult(`x${xm.toFixed(1)}`)],
+          [text('Gains'), mult('x0.1'), text('mult per trail guide used.')],
+          [text('Currently:'), mult(`x${xm.toFixed(1)}`)],
         ],
+        professionBonus: [text('Gains'), mult('x0.2'), text('per guide instead.')],
       };
     },
   },
@@ -1618,23 +1584,21 @@ const items: ItemDef[] = [
     cost: 4,
     rarity: 'common',
     effectType: 'WANTED_HAND_MONEY',
-    effectParams: { value: 4, professionOverrides: { hunter: { value: 8 } } },
+    effectParams: wantedPosterParams,
     initialState: { targetHand: 0 },
     display: (_round, player) => {
       const equip = findOwnedEquip(player, 'wanted_poster');
       const handType = resolveWantedPosterTargetHand(equip?.state.targetHand ?? 0, player.handStats);
-      const amount = resolveEffectParam<number>(equip?.def.effectParams ?? { value: 4 }, 'value', player.professionId);
-      const hint = [[money(`$${amount}`)], [condition(HAND_NAMES[handType] ?? '?', 'sm')]];
+      const params = equip?.def.effectParams ?? wantedPosterParams;
+      const amount = resolveEffectParam<number>(params, 'value', player.professionId);
+      const target = HAND_NAMES[handType];
       return {
-        hint,
-        tooltip: [
-          [text('Earn '), money(`$${amount}`), text(' when hand is '), condition(HAND_NAMES[handType] ?? '?')],
-          [
-            text('Nathan Cole (Hunter) earns '),
-            money('$8'),
-            text(' when hand is '),
-            condition(HAND_NAMES[handType] ?? '?'),
-          ],
+        hint: [[money(`$${amount}`)], [condition(target, 'sm')]],
+        tooltip: [[text('Earn'), money(`$${params.value}`), text('for scoring'), condition(target), text('.')]],
+        professionBonus: [
+          text('Earn'),
+          money(`$${resolveEffectParam<number>(params, 'value', 'hunter')}`),
+          text('instead.'),
         ],
       };
     },
@@ -1767,10 +1731,8 @@ const items: ItemDef[] = [
     },
     display: (_round, _player) => ({
       hint: [[text('2 common equip')], [condition('per round')]],
-      tooltip: [
-        [text('When round starts, create 2 common pieces of equipment.')],
-        [text('Occult Trader (Vivian Crowe) can also create uncommon/rare equipment.')],
-      ],
+      tooltip: [[text('Create 2 common pieces of equipment at round start.')]],
+      professionBonus: [text('Can also create uncommon and rare equipment.')],
     }),
   },
   {
@@ -1813,15 +1775,8 @@ const items: ItemDef[] = [
           : [[text('Supply card')], [condition(`≤$${threshold}`, 'sm')]];
       return {
         hint,
-        tooltip: [
-          [
-            text('Create a random supply card if hand is played with '),
-            money('$4'),
-            text(' or less. Dr. Eleanor Sykes (Doctor) gets a supply card if hand is played with '),
-            money('$8'),
-            text(' or less.'),
-          ],
-        ],
+        tooltip: [[text('Get a random supply card when you play a hand with'), money('$4'), text('or less.')]],
+        professionBonus: [text('Applies at'), money('$8'), text('or less.')],
       };
     },
   },
@@ -1867,14 +1822,8 @@ const items: ItemDef[] = [
       const hint = [[oddsDisplay(chance, player)], [condition('supply on pack open', 'xs')]];
       return {
         hint,
-        tooltip: [
-          [
-            odds('1 in 2'),
-            text('chance to gain a supply card when opening a booster pack. Martha Delaney (Cook) has a'),
-            odds('1 in 1'),
-            text('chance.'),
-          ],
-        ],
+        tooltip: [[oddsDisplay([1, 2], player), text('chance to get a supply card when you open a booster pack.')]],
+        professionBonus: [text('A supply card is'), active('guaranteed'), text('.')],
       };
     },
   },
@@ -2002,9 +1951,7 @@ const items: ItemDef[] = [
         round && handContains(round.currentHandType, HandType.FOUR_STRAIGHT)
           ? [[mult('+8'), condition(HAND_NAMES.FOUR_STRAIGHT, 'xs')], [active('Active!')]]
           : [[mult('+8'), condition(HAND_NAMES.FOUR_STRAIGHT, 'xs')], [inactive('Inactive')]],
-      tooltip: [
-        [text('If played hand contains a '), condition(HAND_NAMES.FOUR_STRAIGHT), text(' '), mult('+8'), text(' mult')],
-      ],
+      tooltip: [[mult('+8'), text('mult if your hand contains'), condition(HAND_NAMES.FOUR_STRAIGHT), text('.')]],
     }),
   },
   {
@@ -2018,9 +1965,9 @@ const items: ItemDef[] = [
     display: (round, _player) => ({
       hint:
         round && handContains(round.currentHandType, HandType.FIVE_STRAIGHT)
-          ? [[mult('+12')], [active('Active!')]]
-          : [[mult('+12')], [inactive('Inactive')]],
-      tooltip: [[text('If played hand contains '), condition(HAND_NAMES.FIVE_STRAIGHT), mult('+12'), text(' mult')]],
+          ? [[mult('+12'), condition(HAND_NAMES.FIVE_STRAIGHT, 'sm')], [active('Active!')]]
+          : [[mult('+12'), condition(HAND_NAMES.FIVE_STRAIGHT, 'sm')], [inactive('Inactive')]],
+      tooltip: [[mult('+12'), text('mult if your hand contains'), condition(HAND_NAMES.FIVE_STRAIGHT), text('.')]],
     }),
   },
   {
@@ -2094,7 +2041,8 @@ const items: ItemDef[] = [
       ],
       tooltip: [
         [
-          text('Retrigger all enhanced dice. Enhanced dice have '),
+          retrigger('Retrigger'),
+          text('all enhanced dice. Enhanced dice have '),
           oddsDisplay([1, 6], player),
           text(' chance of being destroyed, diamond dice '),
           odds('1 in 3'),
@@ -2154,7 +2102,7 @@ const items: ItemDef[] = [
     effectParams: { value: 2 },
     display: (_round, _player) => ({
       hint: [[retrigger('Retrigger')], [condition('first scored die x2', 'xs')]],
-      tooltip: [[text('Retrigger first played die 2 additional times')]],
+      tooltip: [[retrigger('Retrigger'), text('the first played die twice.')]],
     }),
   },
   {
@@ -2167,7 +2115,7 @@ const items: ItemDef[] = [
     effectParams: { value: 1 },
     display: (_round, _player) => ({
       hint: [[retrigger('Retrigger')], [condition('last scored die', 'xs')]],
-      tooltip: [[text('Retrigger last played die 1 additional time')]],
+      tooltip: [[retrigger('Retrigger'), text('the last played die once.')]],
     }),
   },
   {
@@ -2394,21 +2342,14 @@ const items: ItemDef[] = [
     cost: 8,
     rarity: 'rare',
     effectType: 'GAMBLERS_DICE_CUP',
-    effectParams: { chance: [1, 6], professionOverrides: { gambler: { chance: [1, 3] } } },
+    effectParams: gamblersCupParams,
     display: (_round, player) => {
-      const chance = resolveChance(
-        { chance: [1, 6], professionOverrides: { gambler: { chance: [1, 3] } } },
-        player.professionId,
-      );
+      const chanceFor = (profession: string | null) =>
+        oddsDisplay(resolveChance(gamblersCupParams, profession), player);
       return {
-        hint: [[oddsDisplay(chance, player)], [text('to roll loaded #', 'xs')]],
-        tooltip: [
-          [
-            text('All dice have '),
-            oddsDisplay(chance, player),
-            text(' odds of rolling the selected loaded die value.'),
-          ],
-        ],
+        hint: [[chanceFor(player.professionId)], [condition('selected face', 'xs')]],
+        tooltip: [[chanceFor(null), text('chance for non-loaded dice to roll the selected face.')]],
+        professionBonus: [text('Chance rises to'), chanceFor('gambler'), text('.')],
       };
     },
   },
@@ -2782,16 +2723,8 @@ const items: ItemDef[] = [
       }
       return {
         hint,
-        tooltip: [
-          [
-            active('+5 hand size'),
-            text(', reduces by '),
-            condition('1 each round'),
-            text('. Hank Caldwell (Farmer) gets '),
-            active('+3'),
-            text(' hand size with no decay.'),
-          ],
-        ],
+        tooltip: [[active('+5 hand size'), text('at first. Lose'), condition('1 each round'), text('.')]],
+        professionBonus: [active('+3'), text('hand size with no decay.')],
       };
     },
   }, // ─── Phase 10 Items ───
@@ -2830,7 +2763,7 @@ const items: ItemDef[] = [
       const streak = equip?.state.streak ?? 0;
       const xm = 1 + streak * 0.2;
       const hint =
-        streak > 0 ? [[mult(`x${xm.toFixed(1)}`)]] : [[mult('+ x0.2')], [condition('if not most-played hand', 'xs')]];
+        streak > 0 ? [[mult(`x${xm.toFixed(1)}`)]] : [[mult('+ x0.2')], [condition('not most-played', 'xs')]];
       return {
         hint,
         tooltip: [
@@ -2854,9 +2787,7 @@ const items: ItemDef[] = [
     effectParams: { chance: [1, 4] },
     display: (_round, player) => ({
       hint: [[oddsDisplay([1, 4], player)], [condition('turn into gold', 'xs')]],
-      tooltip: [
-        [text('All scored dice have a '), oddsDisplay([1, 4], player), text(' chance to turn into a gold dice')],
-      ],
+      tooltip: [[oddsDisplay([1, 4], player), text('chance for each scored die to turn into a gold die.')]],
     }),
   },
   {
@@ -2957,16 +2888,8 @@ const items: ItemDef[] = [
           : [[money(`+$${perDollar}`)], [condition(`per $${chunkSize} held`, 'sm')]];
       return {
         hint,
-        tooltip: [
-          [
-            text('Earn an extra '),
-            money('$1'),
-            text(' of interest for every '),
-            money('$5'),
-            text(' you have at end of round.'),
-          ],
-          [text('Henry Pritchard (Accountant): this bonus ignores the interest cap (base interest is still capped).')],
-        ],
+        tooltip: [[text('Earn'), money('$1'), text('extra interest per'), money('$5'), text('held at round end.')]],
+        professionBonus: [text('No cap on this bonus. Base interest is still capped.')],
       };
     },
   },
@@ -3055,9 +2978,9 @@ const items: ItemDef[] = [
     unlockCondition: unlockByEnhancement('lucky'),
     effectParams: { value: 1, weightSupply: [{ supplyId: 'rabbits_foot', multiplier: 2 }] },
     display: (_round, _player) => ({
-      hint: [[retrigger('Lucky retrigger')]],
+      hint: [[retrigger('Retrigger')], [condition('lucky dice')]],
       tooltip: [
-        [text('Retrigger all scored '), condition('lucky'), text(' dice')],
+        [retrigger('Retrigger'), text('all scored '), condition('lucky'), text(' dice')],
         [text("Also makes Rabbit's Foot supply cards 2 times more likely")],
       ],
     }),
@@ -3079,7 +3002,7 @@ const items: ItemDef[] = [
       return {
         hint: [[oddsDisplay([1, 2], player)], [condition(`${rounds} rounds left`, 'sm')]],
         tooltip: [
-          [text('First hand each round has '), oddsDisplay([1, 2], player), text(' to gain +1 trail guide level')],
+          [oddsDisplay([1, 2], player), text('chance to level up the first hand you play each round.')],
           [text('Lasts for '), condition(`${rounds} rounds`)],
         ],
       };

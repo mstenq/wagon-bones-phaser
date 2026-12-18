@@ -3,8 +3,11 @@
 
 import * as Phaser from 'phaser';
 import { GameObjects, Scene } from 'phaser';
-import { TEXT_COLORS, FONTS, UI } from '../../game/Constants';
+import { ANIM, TRAIL, FONTS, UI } from '../../game/Constants';
 import { Button } from './Button';
+import { flourish, trailText } from './trailArt';
+import { frame } from './frontier';
+import { prefersReducedMotion } from './buttonTheme';
 
 export interface ModalPanelLayout {
   panelX: number;
@@ -36,7 +39,7 @@ export interface ModalShellChrome {
 export function computeModalPanelLayout(options: ModalShellOptions): ModalPanelLayout {
   const { contentX, width, height, contentY = 0, panelHeight, panelMaxWidth = 420, panelWidthInset = 40 } = options;
   const panelW = Math.min(width - panelWidthInset, panelMaxWidth);
-  const panelH = panelHeight;
+  const panelH = Math.min(panelHeight, height - UI.RUN.MOBILE_GAP * 2);
   const panelX = contentX + (width - panelW) / 2;
   const panelY = contentY + (height - panelH) / 2;
   const labelX = panelX + 32;
@@ -58,30 +61,7 @@ export function createModalPanel(
   layout: Pick<ModalPanelLayout, 'panelX' | 'panelY' | 'panelW' | 'panelH'>,
 ): GameObjects.Graphics {
   const { panelX, panelY, panelW, panelH } = layout;
-  const panel = scene.add.graphics();
-  panel.fillStyle(UI.MODAL_BG, 1);
-  panel.fillRoundedRect(panelX, panelY, panelW, panelH, UI.MODAL_RADIUS);
-  strokeModalPanelBorder(panel, layout);
-  return panel;
-}
-
-/** Stroke-only panel border for redraw above scroll covers. */
-export function strokeModalPanelBorder(
-  graphics: GameObjects.Graphics,
-  layout: Pick<ModalPanelLayout, 'panelX' | 'panelY' | 'panelW' | 'panelH'>,
-): void {
-  const { panelX, panelY, panelW, panelH } = layout;
-  graphics.lineStyle(2, UI.MODAL_BORDER, 1);
-  graphics.strokeRoundedRect(panelX, panelY, panelW, panelH, UI.MODAL_RADIUS);
-}
-
-export function createModalPanelStroke(
-  scene: Scene,
-  layout: Pick<ModalPanelLayout, 'panelX' | 'panelY' | 'panelW' | 'panelH'>,
-): GameObjects.Graphics {
-  const panel = scene.add.graphics();
-  strokeModalPanelBorder(panel, layout);
-  return panel;
+  return frame(scene.add.graphics(), { x: panelX, y: panelY, w: panelW, h: panelH }, UI.MODAL_BG, UI.MODAL_BORDER);
 }
 
 export interface ModalTitleOptions {
@@ -98,23 +78,24 @@ export function createModalTitle(
   const { panelX, panelY, panelW } = layout;
   const fontSize = options?.fontSize ?? '24px';
   const titleY = options?.titleY ?? 28;
-  return scene.add
-    .text(panelX + panelW / 2, panelY + titleY, titleText, {
-      fontFamily: FONTS.HEADING,
-      fontSize,
-      color: TEXT_COLORS.GOLD,
-    })
-    .setOrigin(0.5);
+  return trailText(scene, panelX + panelW / 2, panelY + titleY, titleText, parseFloat(fontSize), {
+    font: FONTS.WESTERN,
+    color: TRAIL.GOLD,
+    maxWidth: panelW - UI.DIALOG.MARGIN * 2,
+  });
 }
 
 export function createModalShell(scene: Scene, titleText: string, options: ModalShellOptions): ModalShellChrome {
   const layout = computeModalPanelLayout(options);
+  const panel = createModalPanel(scene, layout);
+  const title = createModalTitle(scene, layout, titleText);
+  flourish(panel, title.x, title.y, layout.panelW - 2 * UI.FRONTIER.GUTTER, title.displayWidth);
   return {
     layout,
     // Full-canvas dim — options.width is the content column only (excludes sidebar).
     dim: createModalDim(scene, scene.scale.height, scene.scale.width, 0),
-    panel: createModalPanel(scene, layout),
-    title: createModalTitle(scene, layout, titleText),
+    panel,
+    title,
   };
 }
 
@@ -134,13 +115,13 @@ export function createModalActionButton(
   const label = options?.label ?? 'Back';
   const bottomOffset = options?.bottomOffset ?? 36;
   const buttonWidth = options?.buttonWidth ?? 120;
-  const buttonHeight = options?.buttonHeight ?? 34;
+  const buttonHeight = options?.buttonHeight ?? UI.RUN.TOUCH;
   const btn = new Button(
     scene,
     layout.panelX + layout.panelW / 2,
     layout.panelY + layout.panelH - bottomOffset,
     label,
-    { variant: 'secondary', size: 'sm', width: buttonWidth, height: buttonHeight },
+    { variant: 'primary', size: 'sm', width: buttonWidth, height: buttonHeight, trail: true },
   );
   btn.onClick(onClick);
   return btn;
@@ -158,6 +139,8 @@ export function createModalBackButton(
 export function finalizeModal(container: GameObjects.Container, scene: Scene, depth = 500): void {
   container.setDepth(depth);
   scene.add.existing(container);
+  if (!prefersReducedMotion())
+    scene.tweens.add({ targets: container.setAlpha(0), alpha: 1, duration: ANIM.PANEL_FADE, ease: 'Cubic.easeOut' });
 }
 
 const openRunModalsByScene = new WeakMap<Scene, Map<string, GameObjects.Container>>();
@@ -214,16 +197,4 @@ export function wireModalBackdropDismiss(
   const panelBlocker = createModalPanelBlocker(scene, layout);
   dim.on('pointerdown', onClose);
   return panelBlocker;
-}
-
-/** Bump interactive controls above labels drawn earlier in the same container. */
-export function bringModalInteractivesToTop(
-  container: GameObjects.Container,
-  ...types: Array<new (...args: never[]) => GameObjects.GameObject>
-): void {
-  for (const child of container.list) {
-    if (types.some((type) => child instanceof type)) {
-      container.bringToTop(child);
-    }
-  }
 }

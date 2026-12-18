@@ -16,7 +16,7 @@ import {
   selectEquipmentBarSnapshot,
   selectEquipmentHintRoundContext,
 } from '../../game/store/selectors/uiSelectors';
-import { ItemCard, CardActionTabConfig } from './ItemCard';
+import { ItemCard, type InventoryAction } from './ItemCard';
 import { CardBar } from './CardBar';
 import type { CardBarMetrics } from './SceneLayout';
 import type { RoundHintContext } from '../../game/displayContext';
@@ -49,7 +49,7 @@ export class EquipmentBar extends CardBar {
   private slotLabel = '';
 
   constructor(scene: Scene, x: number, y: number, width: number, height: number, cardLayout: CardBarMetrics) {
-    super(scene, x, y, width, height, cardLayout);
+    super(scene, x, y, width, height, cardLayout, 'equipment');
     this.baseBarDepth = UI.EQUIP_BAR_DEPTH;
     this.setDepth(UI.EQUIP_BAR_DEPTH);
 
@@ -58,7 +58,7 @@ export class EquipmentBar extends CardBar {
     });
     bindGameObject(this, runStore, selectEquipmentBarSlotLabel, (label) => {
       this.slotLabel = label;
-      this.slotCountText.setText(label);
+      this.setSlotLabel(label);
     });
     bindGameObject(this, roundStore, selectEquipmentHintRoundContext, () => this.syncHintsFromStore());
   }
@@ -115,6 +115,8 @@ export class EquipmentBar extends CardBar {
     const equipment = resolveEquipmentList();
     const hintsHidden = this.shouldHideCardHints();
     const faceHidden = isBossEquipmentHidden();
+    const slots = this.getCardXPositions(this.cards.length);
+    const hintWidth = (slots.length > 1 ? slots[1] - slots[0] : this.preferredSpacing) - UI.RUN.GAP;
     for (const card of this.cards) {
       if (!card.scene) continue;
       const equipIndex = card.getData('equipIndex') as number;
@@ -128,7 +130,7 @@ export class EquipmentBar extends CardBar {
         card.syncAuraFromEquipment(equip);
       }
       card.setTooltipContext(this.hintRound, player);
-      if (!hintsHidden) card.updateHints(this.hintRound, player);
+      if (!hintsHidden) card.updateHints(this.hintRound, player, hintWidth);
     }
     this.syncCardWobbleModes();
   }
@@ -197,14 +199,12 @@ export class EquipmentBar extends CardBar {
     const equipment = resolveEquipmentList();
     const count = equipment.length;
     if (count === 0) return;
-    const spacing = this.getCardSpacing(count);
-    const totalW = (count - 1) * spacing;
-    const startX = this.barWidth / 2 - totalW / 2;
-    const cy = this.barHeight / 2 - 20;
+    const positions = this.getCardXPositions(count);
+    const cy = this.cardCenterY;
 
     for (let i = 0; i < count; i++) {
-      const ix = startX + i * spacing + 45;
-      const iy = cy - 60;
+      const ix = positions[i] + (UI.CARD_W * this.cardScale) / 3;
+      const iy = cy - (UI.CARD_H * this.cardScale) / 3;
       const icon = this.scene.add
         .text(ix, iy, '🔧', { fontSize: '14px' })
         .setOrigin(0.5)
@@ -300,16 +300,15 @@ export class EquipmentBar extends CardBar {
     return this.hideCardHints || isBossEquipmentHintsHidden();
   }
 
-  protected buildActionTabs(card: ItemCard, index: number): CardActionTabConfig[] | null {
+  protected buildActionTabs(card: ItemCard, index: number): InventoryAction[] | null {
     const equipIndex = (card.getData('equipIndex') as number) ?? this.getEquipmentIndexForSlot(index);
     const equip = resolveEquipmentList()[equipIndex];
     if (!equip) return null;
     if (isEquipmentCursed(equip)) {
       return [
         {
-          label: 'SELL\n—',
-          color: 0x333333,
-          textColor: '#666666',
+          label: 'Cursed',
+          variant: 'danger',
           disabled: true,
           callback: () => {},
         },
@@ -318,8 +317,8 @@ export class EquipmentBar extends CardBar {
 
     return [
       {
-        label: `SELL\n$${equip.sellValue}`,
-        color: 0x338833,
+        label: `Sell $${equip.sellValue}`,
+        variant: 'danger',
         callback: () => this.animateSellCard(card, equipIndex),
       },
     ];

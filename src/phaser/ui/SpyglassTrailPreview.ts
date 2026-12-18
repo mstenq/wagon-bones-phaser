@@ -3,11 +3,12 @@
 
 import * as Phaser from 'phaser';
 import { Scene } from 'phaser';
-import { COLORS, TEXT_COLORS, FONTS, TRAIL_EVENT } from '../../game/Constants';
+import { TRAIL, UI, TRAIL_EVENT } from '../../game/Constants';
 import { getItemDisplayContext } from '../../game/displayContext';
 import { getScoutsSpyglassInvestigateMiles } from '../../game/TrailEventsSystem';
 import { TRAIL_EVENTS_SPY_ATLAS_KEY, computeCoverCrop, trailEventAtlasFrame } from '../../game/trailEventAssets';
-import { Button } from './Button';
+import { centerX, centerY, heading, paragraph, sign } from './frontier';
+import { rivet } from './trailArt';
 import type { LayoutResult } from './SceneLayout';
 
 export interface SpyglassTrailPreviewCallbacks {
@@ -30,69 +31,64 @@ export class SpyglassTrailPreview {
   ): SpyglassTrailPreview {
     const preview = new SpyglassTrailPreview(scene);
     const { contentW, contentCX, contentTop, contentBottom } = layout;
-    const controlsH = 112;
-    const maxRadius = TRAIL_EVENT.SPYGLASS_VIEW_RADIUS;
-    const maxDiameter = Math.min(contentW - 48, contentBottom - contentTop - controlsH - 88);
-    const viewRadius = Math.min(maxRadius, maxDiameter / 2);
-    const viewDiameter = Math.round(viewRadius * 2);
-    const circleY = contentTop + 72 + viewRadius;
-
-    preview.track(
-      scene.add
-        .text(contentCX, contentTop + 12, "Scout's Spyglass", {
-          fontFamily: FONTS.HEADING,
-          fontSize: '22px',
-          color: TEXT_COLORS.PRIMARY,
-          stroke: '#000000',
-          strokeThickness: 2,
-          align: 'center',
-        })
-        .setOrigin(0.5, 0)
-        .setDepth(10),
+    const R = UI.RUN;
+    const E = UI.ENCOUNTER;
+    const F = UI.FRONTIER;
+    const h = contentBottom - contentTop;
+    const split = h < E.LOW;
+    const width = Math.min(contentW, split ? E.WIDE : E.SPY_W);
+    const glassW = split ? width * E.SPY_CONTROL : width;
+    const headH = h < E.SHORT_H ? F.TITLE_H : E.SPY_HEAD;
+    const glassH = split ? h : h - headH - E.SPY_FOOT;
+    const viewRadius = Math.floor(
+      Math.min(TRAIL_EVENT.SPYGLASS_VIEW_RADIUS, Math.min(glassW, glassH) / 2 - E.SPY_RIM * 1.5),
     );
-
-    preview.track(
-      scene.add
-        .text(contentCX, contentTop + 40, 'View from the spyglass — details stay hidden until you commit.', {
-          fontFamily: FONTS.PRIMARY,
-          fontSize: '14px',
-          color: TEXT_COLORS.SECONDARY,
-          align: 'center',
-          wordWrap: { width: contentW - 48 },
-        })
-        .setOrigin(0.5, 0)
-        .setDepth(10),
-    );
-
+    const viewDiameter = viewRadius * 2;
+    const top = contentTop + Math.max(0, (h - headH - E.SPY_FOOT - viewDiameter - E.SPY_RIM * 3) / 2);
+    const left = contentCX - width / 2;
+    const glassX = left + glassW / 2;
+    const circleY = split ? contentTop + h / 2 : top + headH + viewRadius + E.SPY_RIM * 1.5;
+    const bar = {
+      x: split ? left + glassW : left,
+      y: split ? contentTop + h / 2 : circleY + viewRadius + E.SPY_RIM * 2.5,
+      w: split ? width - glassW : width,
+      h: R.TOUCH,
+    };
+    const titleY = split ? centerY(bar) - F.BAR_HEIGHT : top + F.SUBHEAD;
+    preview.track(heading(scene, centerX(bar), titleY, bar.w, 'Scout’s Spyglass', F.MOBILE_HEADER));
+    if (headH === E.SPY_HEAD && !split)
+      preview.track(
+        paragraph(scene, centerX(bar), top + F.TITLE_H, width, 'Investigate to reveal the encounter.', F.SMALL),
+      );
     const ring = scene.add.graphics().setDepth(7);
-    ring.lineStyle(3, COLORS.GOLD, 1);
-    ring.strokeCircle(contentCX, circleY, viewRadius);
-    ring.lineStyle(1, 0xffffff, 0.35);
-    ring.strokeCircle(contentCX, circleY, viewRadius - 2);
+    ring.lineStyle(E.SPY_RIM * 2, TRAIL.SHADE).strokeCircle(glassX, circleY, viewRadius);
+    ring.lineStyle(E.SPY_RIM, TRAIL.BRASS).strokeCircle(glassX, circleY, viewRadius);
+    ring.lineStyle(2, TRAIL.LIGHT).strokeCircle(glassX, circleY, viewRadius - F.RIM);
+    for (let i = 0; i < 8; i++)
+      rivet(
+        ring,
+        glassX + viewRadius * Math.sin((i * Math.PI) / 4),
+        circleY + viewRadius * Math.cos((i * Math.PI) / 4),
+      );
     preview.track(ring);
-
     const investigateMiles = getScoutsSpyglassInvestigateMiles(getItemDisplayContext());
-
-    const btnW = Math.min(360, contentW - 48);
-    const btnY = contentBottom - 96;
+    const avoidW = Math.round(bar.w * E.SPY_CONTROL);
+    preview.track(sign(scene, { ...bar, w: avoidW }, 'Avoid', 'secondary', callbacks.onAvoid, undefined, F.BODY));
     preview.track(
-      new Button(scene, contentCX, btnY, 'Avoid', { variant: 'secondary', width: btnW })
-        .setDepth(10)
-        .onClick(callbacks.onAvoid),
+      sign(
+        scene,
+        { ...bar, x: bar.x + avoidW + R.MOBILE_GAP, w: bar.w - avoidW - R.MOBILE_GAP },
+        'Investigate (+' + investigateMiles + ' mi)',
+        'primary',
+        callbacks.onInvestigate,
+        undefined,
+        F.BODY,
+      ),
     );
-    preview.track(
-      new Button(scene, contentCX, btnY + 52, `Investigate (+${investigateMiles} miles)`, {
-        variant: 'primary',
-        width: btnW,
-      })
-        .setDepth(10)
-        .onClick(callbacks.onInvestigate),
-    );
-
     const atlasFrame = trailEventAtlasFrame(eventId);
     const spyTexture = scene.textures.get(TRAIL_EVENTS_SPY_ATLAS_KEY);
     if (scene.textures.exists(TRAIL_EVENTS_SPY_ATLAS_KEY) && spyTexture.has(atlasFrame)) {
-      preview.showBakedCircleView(contentCX, circleY, viewDiameter, atlasFrame, eventId);
+      preview.showBakedCircleView(glassX, circleY, viewDiameter, atlasFrame, eventId);
     }
 
     scene.events.once('shutdown', () => preview.destroy());

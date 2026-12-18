@@ -1,6 +1,7 @@
 // ─── Shared shop card hover, lift, and active-tab dismiss helpers ───
 
 import type { Scene } from 'phaser';
+import { UI } from '../../../game/Constants';
 import { hitIncludesObjectOrChild, installClickAwayDismiss } from '../../ui/clickAwayDismiss';
 import type { CardActionTabConfig, ItemCard } from '../../ui/ItemCard';
 
@@ -62,7 +63,7 @@ export function createShopActiveTabHandle(scene: Scene): ShopActiveTabHandle {
         ease: 'Back.easeOut',
       });
     }
-    card.setDepth(10);
+    card.setDepth(UI.MARKET.STOCK_DEPTH);
   };
 
   return {
@@ -118,11 +119,11 @@ export function openShopCardTabs(
   activeTab.dismiss();
   scene.tweens.add({
     targets: card,
-    scaleX: 1.1,
-    scaleY: 1.1,
+    scaleX: UI.MARKET.OPEN_SCALE,
+    scaleY: UI.MARKET.OPEN_SCALE,
     duration: 150,
     ease: 'Back.easeOut',
   });
-  card.setDepth(200);
+  card.setDepth(UI.CARD_BAR_INTERACTION_DEPTH);
   activeTab.openTabs(card, tabs);
 }

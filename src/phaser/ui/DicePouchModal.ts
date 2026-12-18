@@ -5,23 +5,19 @@
 
 import * as Phaser from 'phaser';
 import { GameObjects, Scene } from 'phaser';
-import { TEXT_COLORS, FONTS, DICE } from '../../game/Constants';
+import { TRAIL, DICE, UI } from '../../game/Constants';
 import { getRunState, runStore } from '../../game/store/runStore';
 import { selectAvailableDice, selectSpentDice } from '../../game/store/selectors/runSelectors';
 import { Die } from '../../game/types';
 import { DiceSprite } from './DiceSprite';
+import { inset, trailText, trailIcon } from './trailArt';
 import { Button } from './Button';
 import { getDiceGroupDisplayLabel, getDiceGroupKey } from './diceGrouping';
 import { isDevMode } from '../../game/DevMode';
 import diceAuras from '../../data/dice_auras';
 import diceEnhancements from '../../data/dice_enhancements';
 import diceStickers from '../../data/dice_stickers';
-import {
-  CATALOG_CHROME_DEPTH,
-  createCatalogModalShell,
-  finalizeCatalogModal,
-  type CatalogModalShell,
-} from './catalogModal';
+import { createCatalogModalShell, finalizeCatalogModal, type CatalogModalShell } from './catalogModal';
 
 type FilterMode = 'all' | 'available' | 'spent';
 
@@ -32,19 +28,11 @@ interface DiceGroup {
   isSpent: boolean; // true if these dice are in the spent pile
 }
 
-const PANEL_MARGIN = 16;
-const PANEL_MAX_WIDTH = 700;
-const PANEL_WIDTH_INSET = 40;
-/** Center-to-center column spacing in the dice grid */
-const GRID_COL_SPACING = 100;
-/** Row step: die + label + breathing room (aura particles extend past die bounds) */
-const GRID_ROW_STEP = DICE.SIZE + 52;
-const LABEL_DEPTH = 10;
-const DEV_WRENCH_DEPTH = 11;
-const DICE_SPRITE_DEPTH = 1;
+const C = UI.CABINET;
+const R = UI.RUN;
+const D = UI.DIALOG;
 
 export class DicePouchModal extends GameObjects.Container {
-  private diceSprites: DiceSprite[] = [];
   private filterMode: FilterMode = 'all';
   private filterBtns: Button[] = [];
   private shell!: CatalogModalShell;
@@ -52,37 +40,31 @@ export class DicePouchModal extends GameObjects.Container {
   constructor(scene: Scene, contentX: number, width: number, height: number, contentY = 0) {
     super(scene, 0, 0);
 
-    const panelW = Math.min(width - PANEL_WIDTH_INSET, PANEL_MAX_WIDTH);
-    const panelH = height - PANEL_MARGIN * 2;
+    const panelW = Math.min(width - D.MARGIN, C.POUCH_W);
+    const rows = Math.ceil(this.groupDice(getRunState().dice, true).length / this.cols(panelW));
+    const desired = D.HEADER_H + C.OPTIONS_FOOT + C.SUMMARY + Math.max(1, rows) * C.GROUP_H + D.MARGIN;
+    const panelH = Math.min(height - D.MARGIN, C.POUCH_H, desired);
     const panelX = contentX + (width - panelW) / 2;
     const panelY = contentY + (height - panelH) / 2;
 
     this.shell = createCatalogModalShell({
       scene,
       parent: this,
-      screenW: scene.scale.width,
-      screenH: height,
-      contentY,
       panel: { panelX, panelY, panelW, panelH },
       title: 'Dice Pouch',
-      titleFontSize: '24px',
-      titleY: 24,
-      listTopOffset: 90,
-      listBottomOffset: 48,
-      closeLabel: 'Close',
-      closeBottomOffset: 28,
+      listTopOffset: D.HEADER_H,
       onClose: () => this.destroy(),
     });
 
     // Filter buttons (fixed header above scroll area)
-    const filterY = panelY + 56;
+    const filterY = panelY + UI.DIALOG.TABS_Y;
     const filterLabels: { label: string; mode: FilterMode }[] = [
       { label: 'All', mode: 'all' },
       { label: 'Available', mode: 'available' },
       { label: 'Spent', mode: 'spent' },
     ];
-    const filterBtnW = 100;
-    const filterGap = 8;
+    const filterGap = UI.RUN.MOBILE_GAP;
+    const filterBtnW = Math.min(D.TAB_MAX, (panelW - UI.DIALOG.MARGIN - filterGap * 2) / filterLabels.length);
     const totalFilterW = filterLabels.length * filterBtnW + (filterLabels.length - 1) * filterGap;
     const filterStartX = panelX + panelW / 2 - totalFilterW / 2 + filterBtnW / 2;
 
@@ -91,15 +73,15 @@ export class DicePouchModal extends GameObjects.Container {
       const btn = new Button(scene, filterStartX + i * (filterBtnW + filterGap), filterY, label, {
         variant: 'secondary',
         width: filterBtnW,
-        height: 28,
-      });
-      btn.setDepth(CATALOG_CHROME_DEPTH);
+        height: UI.DIALOG.TABS_H,
+        trail: true,
+      }).setLabelFontSize(UI.RUN.FONT_LABEL);
       btn.onClick(() => {
         this.filterMode = mode;
         this.updateFilterButtons();
         this.renderDice();
       });
-      this.shell.track(btn);
+      this.add(btn);
       this.filterBtns.push(btn);
     }
 
@@ -112,7 +94,7 @@ export class DicePouchModal extends GameObjects.Container {
   private updateFilterButtons(): void {
     const modes: FilterMode[] = ['all', 'available', 'spent'];
     for (let i = 0; i < this.filterBtns.length; i++) {
-      this.filterBtns[i].setEnabled(modes[i] !== this.filterMode);
+      this.filterBtns[i].setVariant(modes[i] === this.filterMode ? 'primary' : 'dark');
     }
   }
 
@@ -143,127 +125,73 @@ export class DicePouchModal extends GameObjects.Container {
     });
   }
 
+  private cols(width: number): number {
+    return Math.max(2, Math.floor((width - 2 * C.PAD) / C.GROUP_W));
+  }
+
   private renderDice(): void {
-    for (const s of this.diceSprites) s.destroy();
-    this.diceSprites = [];
-    this.shell.scrollContainer.removeAll(true);
-
+    const { scrollContainer: content, panel, listWidth } = this.shell;
+    content.removeAll(true);
     const run = getRunState();
-    const { panelW } = this.shell.panel;
-    const summaryY = 12;
-    const gridStartY = summaryY + 22 + DICE.SIZE / 2;
-
-    let dice = run.dice;
-    if (this.filterMode === 'available') {
-      dice = selectAvailableDice(run);
-    } else if (this.filterMode === 'spent') {
-      dice = selectSpentDice(run);
-    }
-
-    const spentCount = selectSpentDice(run).length;
-
-    if (dice.length === 0) {
-      const emptyText = this.scene.add
-        .text(0, this.shell.scrollAreaH / 2, 'No dice', {
-          fontFamily: FONTS.PRIMARY,
-          fontSize: '16px',
-          color: TEXT_COLORS.DISABLED,
-        })
-        .setOrigin(0.5);
-      this.shell.scrollContainer.add(emptyText);
-      this.shell.setContentHeight(this.shell.scrollAreaH);
+    const available = selectAvailableDice(run);
+    const spent = selectSpentDice(run);
+    const dice = this.filterMode === 'all' ? run.dice : this.filterMode === 'spent' ? spent : available;
+    const groups = this.groupDice(dice, this.filterMode !== 'available');
+    const summary = available.length + ' available  ·  ' + spent.length + ' spent';
+    content.add(
+      trailText(this.scene, 0, C.SUMMARY / 2, summary, C.LABEL, { color: TRAIL.GOLD, maxWidth: listWidth - D.MARGIN }),
+    );
+    if (!groups.length) {
+      const message = this.filterMode === 'spent' ? 'No spent dice' : 'No dice available';
+      content.add(trailText(this.scene, 0, C.SUMMARY + UI.FRONTIER.ROW, message, C.LABEL, { color: TRAIL.MUTED }));
+      this.shell.setContentHeight(C.SUMMARY * 2);
       return;
     }
-
-    const markSpent = this.filterMode === 'all';
-    const groups = this.groupDice(dice, markSpent);
-
-    const cols = Math.max(1, Math.floor((panelW - 40) / GRID_COL_SPACING));
-    const totalGroups = groups.length;
-    const totalW = (Math.min(totalGroups, cols) - 1) * GRID_COL_SPACING;
-    const gridStartX = -totalW / 2;
-
-    type LabelEntry = { x: number; y: number; text: string; color: string };
-    type WrenchEntry = { x: number; y: number; group: DiceGroup };
-    const labelEntries: LabelEntry[] = [];
-    const wrenchEntries: WrenchEntry[] = [];
-
-    for (let i = 0; i < groups.length; i++) {
-      const group = groups[i];
-      const col = i % cols;
+    const cols = this.cols(panel.panelW);
+    const pitch = Math.min(C.GROUP_H, (listWidth - C.SLOT_PAD) / cols);
+    const step = Math.min(C.GROUP_H, pitch + D.INSET);
+    const size = Math.min(DICE.SIZE, step - C.SUMMARY);
+    for (const [i, group] of groups.entries()) {
       const row = Math.floor(i / cols);
-      const x = gridStartX + col * GRID_COL_SPACING;
-      const y = gridStartY + row * GRID_ROW_STEP;
-
+      const count = Math.min(groups.length - row * cols, cols);
+      const x = Math.round(((i % cols) - (count - 1) / 2) * pitch);
+      const top = C.SUMMARY + row * step;
+      const y = top + size / 2 + C.SLOT_PAD;
+      const tile = this.scene.add.graphics();
+      inset(
+        tile,
+        x - pitch / 2 + R.MOBILE_GAP,
+        top,
+        pitch - R.GAP,
+        step - R.COMPACT_PAD,
+        group.isSpent ? TRAIL.WALNUT : TRAIL.FELT,
+      );
       const sprite = new DiceSprite(this.scene, x, y, group.representative, { catalogPreview: true });
-      sprite.setDepth(DICE_SPRITE_DEPTH);
-
-      if (this.filterMode === 'all' && group.isSpent) {
-        sprite.setAlpha(0.4);
-      }
-
-      this.shell.scrollContainer.add(sprite);
-      this.diceSprites.push(sprite);
-
-      labelEntries.push({
+      sprite.setScale(size / DICE.SIZE);
+      if (group.isSpent) sprite.setAlpha(0.55);
+      const label = trailText(
+        this.scene,
         x,
-        y: y + DICE.SIZE / 2 + 14,
-        text: getDiceGroupDisplayLabel(group.representative, group.dice.length),
-        color: group.isSpent ? TEXT_COLORS.DISABLED : TEXT_COLORS.SECONDARY,
-      });
-
+        top + step - UI.FRONTIER.ROW,
+        getDiceGroupDisplayLabel(group.representative, group.dice.length),
+        C.SMALL,
+        {
+          color: group.isSpent ? TRAIL.MUTED : TRAIL.TEXT,
+          maxWidth: pitch - D.MARGIN,
+        },
+      );
+      content.add([tile, sprite, label]);
       if (isDevMode()) {
-        wrenchEntries.push({ x, y, group });
+        const edit = trailIcon(this.scene, 'settings', x + pitch / 2 - C.PAD, top + C.PAD, R.MINI_ICON);
+        const hit = this.scene.add.zone(edit.x, edit.y, R.TOUCH, R.TOUCH).setInteractive({ useHandCursor: true });
+        hit.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+          pointer.event.stopPropagation();
+          this.devEditDiceGroup(group);
+        });
+        content.add([edit, hit]);
       }
     }
-
-    for (const entry of labelEntries) {
-      const countLabel = this.scene.add
-        .text(entry.x, entry.y, entry.text, {
-          fontFamily: FONTS.PRIMARY,
-          fontSize: '12px',
-          color: entry.color,
-        })
-        .setOrigin(0.5)
-        .setDepth(LABEL_DEPTH);
-      this.shell.scrollContainer.add(countLabel);
-    }
-
-    for (const entry of wrenchEntries) {
-      const wrench = this.scene.add
-        .text(entry.x + DICE.SIZE / 2 - 6, entry.y - DICE.SIZE / 2 + 4, '🔧', {
-          fontSize: '12px',
-        })
-        .setOrigin(1, 0)
-        .setDepth(DEV_WRENCH_DEPTH)
-        .setInteractive({ useHandCursor: true });
-      wrench.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
-        pointer.event.stopPropagation();
-        this.devEditDiceGroup(entry.group);
-      });
-      wrench.on('pointerover', () => wrench.setScale(1.2));
-      wrench.on('pointerout', () => wrench.setScale(1));
-      this.shell.scrollContainer.add(wrench);
-    }
-
-    const summaryParts: string[] = [];
-    if (this.filterMode === 'all') {
-      summaryParts.push(`${selectAvailableDice(run).length} available, ${spentCount} spent`);
-    } else {
-      summaryParts.push(`${dice.length} dice`);
-    }
-    const countText = this.scene.add
-      .text(0, summaryY, summaryParts.join(''), {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '12px',
-        color: TEXT_COLORS.MUTED,
-      })
-      .setOrigin(0.5);
-    this.shell.scrollContainer.add(countText);
-
-    const numRows = Math.ceil(groups.length / cols);
-    const contentHeight = gridStartY + numRows * GRID_ROW_STEP + DICE.SIZE / 2 + 16;
-    this.shell.setContentHeight(contentHeight);
+    this.shell.setContentHeight(C.SUMMARY + Math.ceil(groups.length / cols) * step);
   }
 
   private devEditDiceGroup(group: DiceGroup): void {
@@ -333,8 +261,7 @@ export class DicePouchModal extends GameObjects.Container {
   }
 
   destroy(fromScene?: boolean): void {
-    for (const s of this.diceSprites) s.destroy();
-    this.diceSprites = [];
+    if (!this.scene) return;
     this.shell.destroyManagedObjects();
     super.destroy(fromScene);
   }

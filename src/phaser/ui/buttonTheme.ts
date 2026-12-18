@@ -10,6 +10,8 @@ export const BUTTON_SIZES = ['xs', 'sm', 'md', 'lg', 'xl'] as const;
 export type ButtonSize = (typeof BUTTON_SIZES)[number];
 
 export type ButtonOptions = {
+  /** Carved sign face with optional illustrated icon. */
+  trail?: boolean;
   variant?: ButtonVariant;
   size?: ButtonSize;
   width?: number;

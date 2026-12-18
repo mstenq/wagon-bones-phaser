@@ -2,11 +2,10 @@
 
 import type { Scene } from 'phaser';
 import * as Phaser from 'phaser';
-import { UI } from '../../../game/Constants';
 import type { Die } from '../../../game/types';
 import { DiceSprite } from '../../ui/DiceSprite';
 import { RollDiceDragReorder } from '../../ui/rollDiceDragReorder';
-import { getArcOffset } from './diceRowGeometry';
+import { diceLift, getArcOffset } from './diceRowGeometry';
 import { tweenDieRowSpriteLayout, tweenDiceSelectLiftY } from './diceRowElasticTween';
 
 export type RollRowControllerDeps = {
@@ -44,11 +43,11 @@ export class RollRowController {
       getArcOffset,
       isDieLifted: deps.isDieLifted,
       syncRolledDiceFromSprites: deps.syncRolledDiceFromSprites,
-      onTouchTap: (sprite) => {
+      onTouchTap: (sprite, held) => {
         if (deps.isConsumableTargeting()) {
           deps.onConsumableTargetClick(sprite);
         } else {
-          deps.onRollDieClick(sprite, false);
+          deps.onRollDieClick(sprite, held);
         }
       },
       onDragBegin: deps.onDragBegin,
@@ -177,7 +176,7 @@ export class RollRowController {
     const rollY = this.deps.getRollRowY();
     const scale = this.deps.getDiceScale();
     const arc = getArcOffset(index, this.rollSprites.length, scale);
-    const lift = this.deps.isDieLifted(sprite) ? UI.DICE_LOCKED_LIFT_Y : 0;
+    const lift = this.deps.isDieLifted(sprite) ? diceLift(scale) : 0;
     return rollY + arc.y - lift;
   }
 

@@ -75,7 +75,9 @@ function destroyGameObjectIfActive(obj: Phaser.GameObjects.GameObject): void {
 }
 
 /** Tear down shared run-scene chrome before rebuilding layout. */
-export function destroyRunSceneLayout(layout: LayoutResult): void {
+export function destroyRunSceneLayout(
+  layout: Pick<LayoutResult, 'sidebar' | 'tagStack' | 'dicePouch' | 'consumableBar' | 'equipBar'>,
+): void {
   destroyGameObjectIfActive(layout.tagStack);
   destroyGameObjectIfActive(layout.dicePouch);
   destroyGameObjectIfActive(layout.consumableBar);

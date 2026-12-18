@@ -34,12 +34,14 @@ const diceStickers = [
     name: 'Red Bullet',
     description: 'When this die scores, trigger it twice',
     color: '0xf44336',
+    tooltip: () => [[segment('Retrigger', 'retrigger'), segment('this die once when it scores.')]],
   },
   {
     id: 'golden_dollar',
     name: 'Golden Dollar',
     description: 'When this die scores earn $3',
     color: '0xffd700',
+    tooltip: () => [[segment('Earn'), segment('$3', 'money'), segment('when this die scores.')]],
   },
   {
     id: 'blue_moon',

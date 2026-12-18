@@ -5,7 +5,8 @@
 import * as Phaser from 'phaser';
 import { GameObjects, Scene } from 'phaser';
 import { Die } from '../../game/types';
-import { DICE, COLORS, UI } from '../../game/Constants';
+import { diamond, inset, trailIcon, trailText } from './trailArt';
+import { DICE, TRAIL, UI } from '../../game/Constants';
 import { getGameplayPreferences } from '../../game/GameplayPreferences';
 import { AuraEffectHost } from '../effects/AuraEffectHost';
 import { effectPhaseFromSeed } from '../effects/context';
@@ -14,7 +15,8 @@ import { getAuraPrimary } from './AuraFX';
 import { DICE_ATLAS_KEY, resolveDiceAtlasFrame } from './diceAssets';
 import { getItemDisplayContext } from '../../game/displayContext';
 import type { HintSegment } from '../../game/ItemsSystem';
-import { HINT_COLORS, tooltipSegmentColors } from './itemCard/itemCardHintStyles';
+import { buildCardTooltip } from './itemCard/itemCardTooltipRender';
+import { hasPinnedCardTooltip } from './itemCard/cardTooltipRegistry';
 import diceEnhancements from '../../data/dice_enhancements';
 import diceAuras from '../../data/dice_auras';
 import { getDiceStickerById } from '../../data/dice_stickers';
@@ -26,9 +28,6 @@ const AURA_INFO = new Map(diceAuras.map((a) => [a.id, a]));
 const DICE_SIZE = DICE.SIZE;
 const SELECTED_STROKE = DICE.SELECTED_STROKE;
 const FORCED_STROKE = DICE.FORCED_STROKE;
-const TOOLTIP_PAD = 10;
-const TOOLTIP_BG_COLOR = COLORS.TOOLTIP_BG;
-const TOOLTIP_BORDER_COLOR = COLORS.TOOLTIP_BORDER;
 
 function setOrbitPosition(obj: GameObjects.Components.Transform, angleRad: number): void {
   const r = DICE.STICKER_ORBIT_RADIUS;
@@ -84,6 +83,7 @@ export class DiceSprite extends GameObjects.Container {
     }
   }
   private dieImage: GameObjects.Image;
+  private dieShadow?: GameObjects.Image;
   private selectionGfx: GameObjects.Graphics;
   private stickerImage: GameObjects.Image | null = null;
   private bonusMilesBadge: GameObjects.Container | null = null;
@@ -94,14 +94,13 @@ export class DiceSprite extends GameObjects.Container {
   private orbitDurationMs: number | null = null;
   private auraLabel: GameObjects.Text | null = null;
   private tooltip: GameObjects.Container | null = null;
-  private tooltipLayout: { width: number; height: number } | null = null;
   private effectHost: AuraEffectHost | null = null;
   private catalogAuraRing: GameObjects.Graphics | null = null;
   private _dieData: Die;
   private _selected: boolean = false;
   private _rerollLocked: boolean = false;
   private _showSelectedStroke: boolean = false;
-  private rerollLockLabel: GameObjects.Text | null = null;
+  private rerollLockLabel: GameObjects.Image | null = null;
   private _forced: boolean = false;
   _disabled: boolean = false;
   private disabledOverlay: GameObjects.Graphics;
@@ -121,6 +120,11 @@ export class DiceSprite extends GameObjects.Container {
     this._showSelectedStroke = options?.showSelectedStroke ?? false;
     this._catalogPreview = options?.catalogPreview ?? false;
 
+    if (scene.scene.key === 'Game' && !this._catalogPreview) {
+      this.dieShadow = scene.add.image(0, UI.RUN.DIE_SHADOW_Y, DICE_ATLAS_KEY, 'standard-01.png');
+      this.dieShadow.setTint(TRAIL.SHADE).setAlpha(UI.CARD_SHADOW_ALPHA);
+      this.add(this.dieShadow);
+    }
     this.dieImage = scene.add.image(0, 0, DICE_ATLAS_KEY, 'standard-01.png').setOrigin(0.5, 0.5);
     this.selectionGfx = scene.add.graphics();
     this.disabledOverlay = scene.add.graphics();
@@ -212,6 +216,7 @@ export class DiceSprite extends GameObjects.Container {
   private redraw(): void {
     const frame = resolveDiceAtlasFrame(this.scene, this._dieData);
     this.dieImage.setTexture(DICE_ATLAS_KEY, frame);
+    this.dieShadow?.setFrame(frame).setDisplaySize(DICE_SIZE, DICE_SIZE);
     this.dieImage.setDisplaySize(DICE_SIZE, DICE_SIZE);
     this.dieImage.clearTint();
 
@@ -331,6 +336,13 @@ export class DiceSprite extends GameObjects.Container {
 
   private drawSelectionStroke(): void {
     this.selectionGfx.clear();
+    if (this.dieShadow && this._selected && !this._forced && !this._showSelectedStroke) {
+      const pinY = DICE_SIZE / 2 + UI.RUN.SELECTED_PIN_SIZE;
+      this.selectionGfx.fillStyle(TRAIL.INK);
+      diamond(this.selectionGfx, 0, pinY, UI.RUN.SELECTED_PIN_SIZE + 2);
+      this.selectionGfx.fillStyle(TRAIL.LIGHT);
+      diamond(this.selectionGfx, 0, pinY, UI.RUN.SELECTED_PIN_SIZE);
+    }
     if (!this._forced && !(this._selected && this._showSelectedStroke)) return;
 
     const strokeColor = this._forced ? FORCED_STROKE : SELECTED_STROKE;
@@ -347,11 +359,7 @@ export class DiceSprite extends GameObjects.Container {
     }
     if (!this._rerollLocked) return;
 
-    this.rerollLockLabel = this.scene.add
-      .text(0, DICE.REROLL_LOCK_LABEL_Y, '🔒', {
-        fontSize: `${DICE.REROLL_LOCK_FONT_SIZE}px`,
-      })
-      .setOrigin(0.5, 0);
+    this.rerollLockLabel = trailIcon(this.scene, 'lock', 0, UI.RUN.LOCK_Y, UI.RUN.LOCK_SIZE);
     this.rerollLockLabel.setDepth(12);
     this.add(this.rerollLockLabel);
   }
@@ -431,155 +439,61 @@ export class DiceSprite extends GameObjects.Container {
   }
 
   private showTooltip(): void {
-    if (this.tooltip || DiceSprite.suppressTooltips) return;
-
-    // Get world position (handles nested containers)
-    const matrix = this.getWorldTransformMatrix();
-
-    this.tooltip = this.scene.add.container(0, 0).setDepth(1000);
-
-    // --- Info text ---
-    const lines: string[] = [];
-
-    if (this._dieData.enhancement) {
-      const info = ENHANCEMENT_INFO.get(this._dieData.enhancement);
-      if (info) {
-        lines.push(`${info.name} Die`);
-        lines.push(`  ${info.description}`);
-      }
-    } else {
-      lines.push('Standard Die');
+    if (this.tooltip || DiceSprite.suppressTooltips || hasPinnedCardTooltip(this.scene)) return;
+    const die = this._dieData;
+    const enhancement = die.enhancement ? ENHANCEMENT_INFO.get(die.enhancement) : null;
+    const aura = die.aura ? AURA_INFO.get(die.aura) : null;
+    const sticker = die.sticker ? getDiceStickerById(die.sticker) : null;
+    const name = enhancement ? enhancement.name + ' Die' : 'Standard Die';
+    const rows: HintSegment[][] = [];
+    if (enhancement) rows.push([{ text: enhancement.description, style: 'text' }]);
+    if (aura)
+      rows.push([
+        { text: aura.name + ' Aura', style: 'condition' },
+        { text: aura.description, style: 'text' },
+      ]);
+    if (sticker) {
+      rows.push([{ text: sticker.name, style: 'condition' }]);
+      const effect = sticker.tooltip?.(getItemDisplayContext());
+      if (effect) rows.push(...effect);
+      else rows.push([{ text: sticker.description, style: 'text' }]);
     }
+    if (die.bonusMiles > 0) rows.push([{ text: '+' + die.bonusMiles + ' bonus miles', style: 'miles' }]);
 
-    if (this._dieData.aura) {
-      const info = AURA_INFO.get(this._dieData.aura);
-      if (info) {
-        lines.push(`${info.name} Aura: ${info.description}`);
-      }
-    }
-
-    const stickerInfo = this._dieData.sticker ? getDiceStickerById(this._dieData.sticker) : null;
-    const stickerTooltipRows = stickerInfo?.tooltip?.(getItemDisplayContext()) ?? null;
-
-    if (stickerInfo && !stickerTooltipRows) {
-      lines.push(`${stickerInfo.name} - ${stickerInfo.description}`);
-    } else if (stickerInfo && stickerTooltipRows) {
-      lines.push(stickerInfo.name);
-    }
-
-    const infoText = this.scene.add
-      .text(0, 0, lines.join('\n'), {
-        fontFamily: 'Arial',
-        fontSize: '13px',
-        color: '#dddddd',
-        lineSpacing: 4,
-        wordWrap: { width: 280 },
-      })
-      .setOrigin(0, 0);
-
-    const bonusMiles = this._dieData.bonusMiles ?? 0;
-    let bonusText: GameObjects.Text | null = null;
-    if (bonusMiles > 0) {
-      bonusText = this.scene.add
-        .text(0, 0, `+${bonusMiles} bonus miles`, {
-          fontFamily: 'Arial',
-          fontSize: '13px',
-          color: HINT_COLORS.miles.text,
-          lineSpacing: 4,
-        })
-        .setOrigin(0, 0);
-    }
-
-    const stickerSegmentRows: GameObjects.Text[][] = [];
-    if (stickerTooltipRows) {
-      for (const row of stickerTooltipRows) {
-        stickerSegmentRows.push(this.createSegmentRowTexts(row));
-      }
-    }
-
-    let contentWidth = Math.max(infoText.width, bonusText?.width ?? 0);
-    for (const row of stickerSegmentRows) {
-      const rowWidth = row.reduce((sum, seg) => sum + seg.width, 0);
-      contentWidth = Math.max(contentWidth, rowWidth);
-    }
-
-    infoText.setPosition(TOOLTIP_PAD, TOOLTIP_PAD);
-    let contentBottom = TOOLTIP_PAD + infoText.height;
-
-    for (const row of stickerSegmentRows) {
-      contentBottom += 4;
-      let curX = TOOLTIP_PAD;
-      for (const segText of row) {
-        segText.setPosition(curX, contentBottom);
-        curX += segText.width;
-      }
-      const rowHeight = row.reduce((max, seg) => Math.max(max, seg.height), 0);
-      contentBottom += rowHeight;
-    }
-
-    if (bonusText) {
-      bonusText.setPosition(TOOLTIP_PAD, contentBottom + 4);
-      contentBottom = bonusText.y + bonusText.height;
-    }
-
-    const tooltipWidth = contentWidth + TOOLTIP_PAD * 2;
-    const tooltipHeight = contentBottom + TOOLTIP_PAD;
-    this.tooltipLayout = { width: tooltipWidth, height: tooltipHeight };
-
-    const bg = this.scene.add.graphics();
-    bg.fillStyle(TOOLTIP_BG_COLOR, 0.95);
-    bg.fillRoundedRect(0, 0, tooltipWidth, tooltipHeight, 8);
-    bg.lineStyle(1, TOOLTIP_BORDER_COLOR, 0.8);
-    bg.strokeRoundedRect(0, 0, tooltipWidth, tooltipHeight, 8);
-    this.tooltip.add(bg);
-    this.tooltip.add(infoText);
-    for (const row of stickerSegmentRows) {
-      for (const segText of row) {
-        this.tooltip.add(segText);
-      }
-    }
-    if (bonusText) this.tooltip.add(bonusText);
-
-    this.positionTooltipAtWorld(matrix.tx, matrix.ty);
+    this.tooltip = rows.length
+      ? buildCardTooltip(this.scene, { id: die.id, name }, { hint: [], tooltip: rows }, null, null)
+      : this.standardLabel(name);
+    this.tooltip.setDepth(UI.CARD_TOOLTIP_DEPTH);
+    this.syncTooltipPosition();
   }
 
-  private createSegmentRowTexts(row: HintSegment[]): GameObjects.Text[] {
-    return row.map((seg) => {
-      const colors = tooltipSegmentColors(seg.style);
-      return this.scene.add
-        .text(0, 0, seg.text, {
-          fontFamily: 'Arial',
-          fontSize: '13px',
-          color: colors.text,
-        })
-        .setOrigin(0, 0);
-    });
+  private standardLabel(name: string): GameObjects.Container {
+    const label = trailText(this.scene, 0, 0, name, UI.RUN.FONT_BODY);
+    const width = label.width + UI.CARD_TIP.PAD * 2;
+    const height = label.height + UI.CARD_TIP.NOTE_PAD * 2;
+    const bg = this.scene.add.graphics();
+    inset(bg, 0, 0, width, height, TRAIL.INK, TRAIL.BRASS);
+    const root = this.scene.add.container().setSize(width, height);
+    root.add([bg, label.setPosition(width / 2, height / 2)]);
+    return root;
   }
 
   private positionTooltipAtWorld(worldX: number, worldY: number): void {
-    if (!this.tooltip || !this.tooltipLayout) return;
-
-    const half = DICE_SIZE / 2;
-    const { width: tooltipWidth, height: tooltipHeight } = this.tooltipLayout;
-
-    let tx = worldX - tooltipWidth / 2;
-    let ty = worldY - half - tooltipHeight - 12;
-
-    const { width: sw } = this.scene.scale;
-    if (tx < 8) tx = 8;
-    if (tx + tooltipWidth > sw - 8) tx = sw - 8 - tooltipWidth;
-    if (ty < 8) {
-      ty = worldY + half + 28;
-    }
-
-    this.tooltip.setPosition(tx, ty);
+    if (!this.tooltip) return;
+    const { displayWidth: w, displayHeight: h } = this.tooltip;
+    const { width, height } = this.scene.scale;
+    const margin = UI.ACTION_TAB_SCREEN_MARGIN;
+    const offset = this.displayHeight / 2 + UI.CARD_TOOLTIP_PAD;
+    const x = Phaser.Math.Clamp(worldX - w / 2, margin, width - margin - w);
+    const above = worldY - offset - h;
+    const y = above >= margin ? above : Math.min(worldY + offset, height - h - margin);
+    this.tooltip.setPosition(Math.round(x), Math.round(y));
   }
 
   private hideTooltip(): void {
     if (this.tooltip) {
       this.tooltip.destroy();
       this.tooltip = null;
-      this.tooltipLayout = null;
     }
   }
 

@@ -1,240 +1,131 @@
-// ─── RoundModificationsModal ───
-// Portrait top bar: profession info, boss effects, and run status traits.
-
+// Profession, boss and active trail effects share a measured, scrollable list.
 import { GameObjects, Scene } from 'phaser';
-import { TEXT_COLORS, FONTS } from '../../game/Constants';
-import type { ProfessionDef } from '../../data/professions';
+import { FONTS, TRAIL, UI } from '../../game/Constants';
 import { getRunProfession } from '../../game/store/runReads';
 import { selectRunSidebarModel } from '../../game/store/selectors/uiSelectors';
-import { Button } from './Button';
-import { createModalShell, finalizeModal } from './modalShell';
+import { createModalActionButton, createModalShell, finalizeModal, wireModalBackdropDismiss } from './modalShell';
+import { createScrollableViewport } from './ScrollableViewport';
+import { inset } from './trailArt';
 
-const SECTION_GAP = 10;
+const D = UI.DIALOG;
+type Section = {
+  label: string;
+  detail: string;
+  color: string;
+  image?: { key: string; frame: string };
+};
+
+function sections(): Section[] {
+  const { boss, statusTraits } = selectRunSidebarModel();
+  const profession = getRunProfession();
+  const result: Section[] = [];
+  if (boss) {
+    result.push({
+      label: boss.name,
+      detail: boss.description,
+      color: TRAIL.DANGER,
+      image: { key: 'bosses', frame: boss.id + '.png' },
+    });
+  }
+  for (const trait of statusTraits) {
+    result.push({
+      label: trait.label,
+      detail: trait.lines.join('\n'),
+      color: trait.polarity === 'positive' ? TRAIL.GREEN : TRAIL.DANGER,
+    });
+  }
+  if (profession) {
+    const item = profession.specialEquipment;
+    const synergy = item ? '\n\n' + item.name + '  ·  ' + item.effect : '';
+    result.push({
+      label: profession.title + '  ·  ' + profession.name,
+      detail: profession.description + synergy,
+      color: TRAIL.GOLD,
+      image: { key: 'professions', frame: profession.id + '.png' },
+    });
+  }
+  return result;
+}
 
 export class RoundModificationsModal extends GameObjects.Container {
   constructor(scene: Scene, contentX: number, width: number, height: number, contentY = 0) {
     super(scene, 0, 0);
-
-    const model = selectRunSidebarModel();
-    const profession = getRunProfession();
-    const traitCount = model.statusTraits.length + (model.boss ? 1 : 0) + (profession ? 1 : 0);
-    const panelHeight = Math.min(height - 40, Math.max(260, 140 + traitCount * 72));
-
+    const panelW = Math.min(D.MODIFIER_W, width - D.MARGIN);
+    const list = scene.add.container();
+    let y = 0;
+    for (const section of sections()) {
+      y += this.addSection(list, section, panelW - 2 * D.INSET, y) + UI.RUN.MOBILE_GAP;
+    }
+    const frame = D.FOOTER_H * 2;
+    const panelHeight = Math.min(height - D.MARGIN, Math.max(D.INTRO_MIN_H, y + frame));
     const { layout, dim, panel, title } = createModalShell(scene, 'Round Info', {
       contentX,
       width,
       height,
       contentY,
       panelHeight,
-      panelMaxWidth: 420,
+      panelMaxWidth: D.MODIFIER_W,
+      panelWidthInset: D.MARGIN,
     });
-    const { panelX, panelY, panelW, panelH } = layout;
+    const close = () => this.destroy();
+    const blocker = wireModalBackdropDismiss(dim, close, layout, scene);
+    this.add([dim, blocker, panel, title]);
 
-    this.add([dim, panel, title]);
-
-    let y = panelY + 58;
-
-    if (profession) {
-      y += this.addProfessionSection(scene, panelX, panelW, y, profession) + SECTION_GAP;
-    }
-
-    if (model.boss) {
-      y += this.addBossSection(scene, panelX, panelW, y, model.boss) + SECTION_GAP;
-    }
-
-    for (const trait of model.statusTraits.filter((t) => t.polarity === 'positive')) {
-      y += this.addTraitSection(scene, panelX, panelW, y, trait.label, trait.lines, 'positive') + SECTION_GAP;
-    }
-
-    for (const trait of model.statusTraits.filter((t) => t.polarity === 'negative')) {
-      y += this.addTraitSection(scene, panelX, panelW, y, trait.label, trait.lines, 'negative') + SECTION_GAP;
-    }
-
-    if (!profession && !model.boss && model.statusTraits.length === 0) {
-      const empty = scene.add.text(panelX + panelW / 2, panelY + panelH / 2, 'No active modifiers', {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '14px',
-        color: TEXT_COLORS.MUTED,
-      });
-      empty.setOrigin(0.5);
-      this.add(empty);
-    }
-
-    const closeBtn = new Button(scene, panelX + panelW / 2, panelY + panelH - 32, 'Close', {
-      variant: 'secondary',
-      size: 'sm',
-      width: 120,
-      height: 32,
+    const viewport = createScrollableViewport({
+      scene,
+      x: layout.panelX + D.INSET,
+      y: layout.panelY + D.FOOTER_H,
+      width: panelW - 2 * D.INSET,
+      height: panelHeight - frame,
     });
-    closeBtn.onClick(() => this.destroy());
-    this.add(closeBtn);
-
+    this.add(viewport.root);
+    viewport.content.add(list);
+    viewport.setContentHeight(y);
+    this.once('destroy', () => viewport.destroy());
+    this.add(
+      createModalActionButton(scene, layout, close, {
+        label: 'Close',
+        bottomOffset: D.FOOTER_H / 2,
+        buttonHeight: UI.RUN.TOUCH,
+      }),
+    );
     finalizeModal(this, scene);
   }
 
-  private addProfessionSection(scene: Scene, panelX: number, panelW: number, y: number, prof: ProfessionDef): number {
-    const pad = 12;
-    const imgSize = 48;
-    const bodyX = panelX + pad + imgSize + 8;
-    const bodyW = panelW - pad * 2 - imgSize - 16;
-
-    const titleText = scene.add.text(bodyX, y + 8, prof.title, {
-      fontFamily: FONTS.HEADING,
-      fontSize: '14px',
-      color: TEXT_COLORS.GOLD,
+  private addSection(parent: GameObjects.Container, section: Section, width: number, y: number): number {
+    const pad = D.INSET;
+    const icon = section.image ? D.MODIFIER_ICON + pad : 0;
+    const left = -width / 2 + pad + icon;
+    const style = {
+      fontFamily: FONTS.TITLE,
+      fontSize: UI.RUN.FONT_LABEL + 'px',
+      resolution: 2,
+      wordWrap: { width: width - pad * 2 - icon },
+      lineSpacing: D.BODY_LINE_SPACING,
+    };
+    const label = this.scene.add.text(left, y + pad, section.label, {
+      ...style,
+      fontSize: UI.RUN.FONT_BODY + 'px',
+      color: section.color,
     });
-
-    const nameText = scene.add.text(bodyX, y + 24, prof.name, {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '12px',
-      color: TEXT_COLORS.PRIMARY,
+    const body = this.scene.add.text(left, label.y + label.height + UI.RUN.MOBILE_GAP, section.detail, {
+      ...style,
+      color: TRAIL.TEXT,
     });
-
-    const descText = scene.add.text(bodyX, y + 40, prof.description, {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '12px',
-      color: TEXT_COLORS.SECONDARY,
-      wordWrap: { width: bodyW },
-      lineSpacing: 2,
-    });
-
-    let bodyBottom = y + 40 + descText.height;
-
-    let synergyName: GameObjects.Text | null = null;
-    let synergyEffect: GameObjects.Text | null = null;
-    if (prof.specialEquipment) {
-      synergyName = scene.add.text(bodyX, bodyBottom + 8, `Equipment Synergy: ${prof.specialEquipment.name}`, {
-        fontFamily: FONTS.HEADING,
-        fontSize: '12px',
-        color: TEXT_COLORS.GOLD,
-        wordWrap: { width: bodyW },
-      });
-      synergyEffect = scene.add.text(bodyX, synergyName.y + synergyName.height + 4, prof.specialEquipment.effect, {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '11px',
-        color: TEXT_COLORS.SECONDARY,
-        wordWrap: { width: bodyW },
-        lineSpacing: 2,
-      });
-      bodyBottom = synergyEffect.y + synergyEffect.height;
+    const h = Math.max(body.y + body.height - y + pad, icon + pad);
+    const bg = this.scene.add.graphics();
+    inset(bg, -width / 2, y, width, h);
+    parent.add([bg, label, body]);
+    if (section.image) {
+      const picture = this.scene.add.image(
+        left - pad - D.MODIFIER_ICON / 2,
+        y + pad + D.MODIFIER_ICON / 2,
+        section.image.key,
+        section.image.frame,
+      );
+      picture.setScale(D.MODIFIER_ICON / Math.max(picture.width, picture.height));
+      parent.add(picture);
     }
-
-    const sectionH = Math.max(72, bodyBottom - y + 12);
-
-    const bg = scene.add.graphics();
-    bg.fillStyle(0x1a1a30, 1);
-    bg.fillRoundedRect(panelX + pad, y, panelW - pad * 2, sectionH, 6);
-    bg.lineStyle(1, 0x444466, 0.9);
-    bg.strokeRoundedRect(panelX + pad, y, panelW - pad * 2, sectionH, 6);
-    this.add(bg);
-
-    this.add([titleText, nameText, descText]);
-    if (synergyName && synergyEffect) {
-      this.add([synergyName, synergyEffect]);
-    }
-
-    const atlasFrame = `${prof.id}.png`;
-    const profTexture = scene.textures.get('professions');
-    const canUseAtlas = scene.textures.exists('professions') && profTexture.has(atlasFrame);
-    if (canUseAtlas) {
-      const img = scene.add.image(panelX + pad + 6 + imgSize / 2, y + sectionH / 2, 'professions', atlasFrame);
-      const scale = imgSize / Math.max(img.width, img.height);
-      img.setScale(scale);
-      this.add(img);
-    }
-
-    return sectionH;
-  }
-
-  private addBossSection(
-    scene: Scene,
-    panelX: number,
-    panelW: number,
-    y: number,
-    boss: NonNullable<ReturnType<typeof selectRunSidebarModel>['boss']>,
-  ): number {
-    const pad = 12;
-    const imgSize = 48;
-    const bodyText = scene.add.text(panelX + pad + imgSize + 8, y + 22, boss.description, {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '12px',
-      color: TEXT_COLORS.SECONDARY,
-      wordWrap: { width: panelW - pad * 2 - imgSize - 16 },
-      lineSpacing: 2,
-    });
-    const sectionH = Math.max(64, 24 + bodyText.height + 12);
-
-    const bg = scene.add.graphics();
-    bg.fillStyle(0x3a1a1a, 1);
-    bg.fillRoundedRect(panelX + pad, y, panelW - pad * 2, sectionH, 6);
-    bg.lineStyle(1, 0x8a3333, 0.9);
-    bg.strokeRoundedRect(panelX + pad, y, panelW - pad * 2, sectionH, 6);
-    this.add(bg);
-
-    const nameText = scene.add.text(panelX + pad + imgSize + 8, y + 8, boss.name, {
-      fontFamily: FONTS.HEADING,
-      fontSize: '14px',
-      color: TEXT_COLORS.ERROR_RED,
-    });
-    this.add(nameText);
-    this.add(bodyText);
-
-    const atlasFrame = `${boss.id}.png`;
-    const bossTexture = scene.textures.get('bosses');
-    const canUseAtlas = scene.textures.exists('bosses') && bossTexture.has(atlasFrame);
-    if (canUseAtlas) {
-      const img = scene.add.image(panelX + pad + 6 + imgSize / 2, y + sectionH / 2, 'bosses', atlasFrame);
-      const scale = imgSize / Math.max(img.width, img.height);
-      img.setScale(scale);
-      this.add(img);
-    }
-
-    return sectionH;
-  }
-
-  private addTraitSection(
-    scene: Scene,
-    panelX: number,
-    panelW: number,
-    y: number,
-    label: string,
-    lines: string[],
-    style: 'positive' | 'negative',
-  ): number {
-    const pad = 12;
-    const body = lines.join('\n');
-    const bodyText = scene.add.text(panelX + pad + 8, y + 20, body, {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '12px',
-      color: style === 'positive' ? TEXT_COLORS.SCORE_GREEN : '#e8a070',
-      lineSpacing: 2,
-      wordWrap: { width: panelW - pad * 2 - 16 },
-    });
-    const sectionH = Math.max(52, 18 + bodyText.height + 12);
-
-    const bg = scene.add.graphics();
-    if (style === 'positive') {
-      bg.fillStyle(0x1a3020, 0.95);
-      bg.fillRoundedRect(panelX + pad, y, panelW - pad * 2, sectionH, 6);
-      bg.lineStyle(1, 0x4a8a55, 0.85);
-      bg.strokeRoundedRect(panelX + pad, y, panelW - pad * 2, sectionH, 6);
-    } else {
-      bg.fillStyle(0x3a2018, 0.95);
-      bg.fillRoundedRect(panelX + pad, y, panelW - pad * 2, sectionH, 6);
-      bg.lineStyle(1, 0x8a4433, 0.85);
-      bg.strokeRoundedRect(panelX + pad, y, panelW - pad * 2, sectionH, 6);
-    }
-    this.add(bg);
-
-    const labelColor = style === 'positive' ? TEXT_COLORS.SCORE_GREEN : TEXT_COLORS.MUTED;
-    const labelText = scene.add.text(panelX + pad + 8, y + 6, label, {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '11px',
-      color: labelColor,
-    });
-    this.add(labelText);
-    this.add(bodyText);
-
-    return sectionH;
+    return h;
   }
 }

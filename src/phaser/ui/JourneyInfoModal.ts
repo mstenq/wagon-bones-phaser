@@ -2,9 +2,8 @@
 // Modal showing trail knowledge levels (hand types and how many times played),
 // and a Permits tab showing purchased frontier permits.
 
-import * as Phaser from 'phaser';
 import { GameObjects, Scene } from 'phaser';
-import { COLORS, TEXT_COLORS, FONTS, UI } from '../../game/Constants';
+import { CARD_INK, TRAIL, UI } from '../../game/Constants';
 import { getRunState } from '../../game/store/runStore';
 import { selectHandStats, selectTagDescriptionContextForRound } from '../../game/store/selectors/runSelectors';
 import { resolveTagDescription } from '../../data/trail_tags';
@@ -16,8 +15,17 @@ import { devGrantPermit, isDevMode } from '../../game/DevMode';
 import { createLegRoundPanelsForPlayer } from './RoundInfo';
 import { ensureRoundSkipPreviewTags } from '../../game/TagSystem';
 import { TagTooltip } from './TagTooltip';
-import { wireModalBackdropDismiss } from './modalShell';
+import { inset, trailIcon, trailText } from './trailArt';
+import { paragraph, section, sign } from './frontier';
+import { cardCopy } from './itemCard/cardLettering';
+import { createScrollableViewport, type ScrollableViewportHandle } from './ScrollableViewport';
+import { createModalDim, createModalPanel, createModalTitle, wireModalBackdropDismiss } from './modalShell';
 import hands from '../../data/hands';
+
+const J = UI.JOURNAL;
+const D = UI.DIALOG;
+const R = UI.RUN;
+const C = UI.CABINET;
 
 export class JourneyInfoModal extends GameObjects.Container {
   private panelX: number;
@@ -25,22 +33,22 @@ export class JourneyInfoModal extends GameObjects.Container {
   private panelW: number;
   private panelH: number;
   private tabContent: GameObjects.Container;
-  private tabButtons: GameObjects.Container[] = [];
+  private tabButtons = new Map<string, Button>();
   private closeBtn: Button;
   private activeTab: string = 'knowledge';
   private tagTooltip = new TagTooltip();
+  private viewport?: ScrollableViewportHandle;
 
   /** Layout below tab row — shared by all tabs */
   private getContentArea(): { top: number; bottom: number } {
-    const tabBottom = this.panelY + 58 + 14;
     return {
-      top: tabBottom + 18,
-      bottom: this.panelY + this.panelH - 52,
+      top: this.panelY + UI.DIALOG.HEADER_H,
+      bottom: this.panelY + this.panelH - UI.DIALOG.FOOTER_H,
     };
   }
 
   private bringTabsToFront(): void {
-    for (const tab of this.tabButtons) {
+    for (const tab of this.tabButtons.values()) {
       this.bringToTop(tab);
     }
     this.bringToTop(this.closeBtn);
@@ -49,18 +57,9 @@ export class JourneyInfoModal extends GameObjects.Container {
   constructor(scene: Scene, contentX: number, width: number, height: number, contentY = 0) {
     super(scene, 0, 0);
 
-    // Dim background
-    const dim = scene.add.graphics();
-    dim.fillStyle(0x000000, UI.MODAL_DIM_ALPHA);
-    dim.fillRect(0, contentY, scene.scale.width, height);
-    dim.setInteractive(
-      new Phaser.Geom.Rectangle(0, contentY, scene.scale.width, height),
-      Phaser.Geom.Rectangle.Contains,
-    );
-
-    // Modal panel (wider to fit three round columns on the Rounds tab)
-    this.panelW = Math.min(width - 40, 680);
-    this.panelH = Math.min(height - 80, 560);
+    const dim = createModalDim(scene, scene.scale.height);
+    this.panelW = Math.min(width - D.MARGIN, J.WIDTH);
+    this.panelH = Math.min(height - D.MARGIN, J.HEIGHT);
     this.panelX = contentX + (width - this.panelW) / 2;
     this.panelY = contentY + (height - this.panelH) / 2;
 
@@ -76,22 +75,9 @@ export class JourneyInfoModal extends GameObjects.Container {
     );
     this.add([dim, panelBlocker]);
 
-    const panel = scene.add.graphics();
-    panel.fillStyle(UI.MODAL_BG, 1);
-    panel.fillRoundedRect(this.panelX, this.panelY, this.panelW, this.panelH, UI.MODAL_RADIUS);
-    panel.lineStyle(2, UI.MODAL_BORDER, 1);
-    panel.strokeRoundedRect(this.panelX, this.panelY, this.panelW, this.panelH, UI.MODAL_RADIUS);
-    this.add(panel);
-
-    // Title
-    const title = scene.add
-      .text(this.panelX + this.panelW / 2, this.panelY + 28, 'Journey Info', {
-        fontFamily: FONTS.HEADING,
-        fontSize: '24px',
-        color: TEXT_COLORS.GOLD,
-      })
-      .setOrigin(0.5);
-    this.add(title);
+    const frame = { panelX: this.panelX, panelY: this.panelY, panelW: this.panelW, panelH: this.panelH };
+    this.add(createModalPanel(scene, frame));
+    this.add(createModalTitle(scene, frame, 'Journey Info', { titleY: UI.DIALOG.TITLE_Y }));
 
     // ─── Tab Buttons ───
     this.buildTabButtons();
@@ -105,7 +91,9 @@ export class JourneyInfoModal extends GameObjects.Container {
 
     // Close button
     this.closeBtn = new Button(scene, this.panelX + this.panelW / 2, this.panelY + this.panelH - 38, 'Close', {
-      variant: 'secondary',
+      variant: 'primary',
+      height: UI.RUN.TOUCH,
+      trail: true,
       size: 'sm',
       width: 120,
     });
@@ -120,6 +108,7 @@ export class JourneyInfoModal extends GameObjects.Container {
 
   destroy(fromScene?: boolean): void {
     this.tagTooltip.hide();
+    this.viewport?.destroy();
     super.destroy(fromScene);
   }
 
@@ -130,97 +119,45 @@ export class JourneyInfoModal extends GameObjects.Container {
       { id: 'permits', label: 'Permits' },
     ];
 
-    const tabY = this.panelY + 58;
-    const tabW = 120;
-    const tabH = 28;
-    const tabGap = 8;
-    const totalW = tabs.length * tabW + (tabs.length - 1) * tabGap;
-    const startX = this.panelX + this.panelW / 2 - totalW / 2;
-
-    for (let i = 0; i < tabs.length; i++) {
-      const tab = tabs[i];
-      const x = startX + i * (tabW + tabGap);
-      const y = tabY - tabH / 2;
-
-      const container = this.scene.add.container(x, y);
-
-      const bg = this.scene.add.graphics();
-      bg.fillStyle(tab.id === this.activeTab ? 0x333366 : 0x1a1a30, 1);
-      bg.fillRoundedRect(0, 0, tabW, tabH, 6);
-      bg.lineStyle(1, 0x555588, 0.6);
-      bg.strokeRoundedRect(0, 0, tabW, tabH, 6);
-      container.add(bg);
-
-      const label = this.scene.add
-        .text(tabW / 2, tabH / 2, tab.label, {
-          fontFamily: FONTS.PRIMARY,
-          fontSize: '12px',
-          color: tab.id === this.activeTab ? TEXT_COLORS.PRIMARY : TEXT_COLORS.MUTED,
-        })
-        .setOrigin(0.5);
-      container.add(label);
-
-      // Transparent zone on top — Text blocks container hits on glyph pixels otherwise
-      const hitZone = this.scene.add.zone(tabW / 2, tabH / 2, tabW, tabH);
-      hitZone.setInteractive({ useHandCursor: true });
-      hitZone.on('pointerup', () => this.switchTab(tab.id));
-      container.add(hitZone);
-
-      this.add(container);
-      this.tabButtons.push(container);
+    const gap = UI.RUN.MOBILE_GAP;
+    const w = Math.min(UI.DIALOG.TAB_MAX, (this.panelW - UI.DIALOG.MARGIN - gap * 2) / tabs.length);
+    const y = this.panelY + UI.DIALOG.TABS_Y;
+    for (const [index, tab] of tabs.entries()) {
+      const x = this.panelX + this.panelW / 2 + (index - 1) * (w + gap);
+      const label = w < UI.DIALOG.TAB_WRAP ? tab.label.replace(' ', '\n') : tab.label;
+      const button = new Button(this.scene, x, y, label, {
+        width: w,
+        height: UI.DIALOG.TABS_H,
+        trail: true,
+        variant: tab.id === this.activeTab ? 'primary' : 'dark',
+      })
+        .setLabelFontSize(UI.DIALOG.LABEL)
+        .onClick(() => {
+          if (tab.id === this.activeTab) return;
+          this.activeTab = tab.id;
+          for (const [id, btn] of this.tabButtons) btn.setVariant(id === tab.id ? 'primary' : 'dark');
+          this.refreshActiveTab();
+        });
+      this.tabButtons.set(tab.id, button);
+      this.add(button);
     }
-  }
-
-  private switchTab(tabId: string): void {
-    if (tabId === this.activeTab) return;
-    this.activeTab = tabId;
-
-    // Rebuild tab button styling
-    const tabs = ['knowledge', 'rounds', 'permits'];
-    const tabW = 120;
-    const tabH = 28;
-    for (let i = 0; i < this.tabButtons.length; i++) {
-      const container = this.tabButtons[i];
-      const isActive = tabs[i] === tabId;
-      const bg = container.list[0] as GameObjects.Graphics;
-      const label = container.list[1] as GameObjects.Text;
-      bg.clear();
-      bg.fillStyle(isActive ? 0x333366 : 0x1a1a30, 1);
-      bg.fillRoundedRect(0, 0, tabW, tabH, 6);
-      bg.lineStyle(1, 0x555588, 0.6);
-      bg.strokeRoundedRect(0, 0, tabW, tabH, 6);
-      label.setColor(isActive ? TEXT_COLORS.PRIMARY : TEXT_COLORS.MUTED);
-    }
-
-    this.refreshActiveTab();
   }
 
   private showRoundsTab(): void {
     ensureRoundSkipPreviewTags();
 
     const { top, bottom } = this.getContentArea();
-    const labelY = top + 4;
-    const panelsY = top + 26;
-
-    const legLabel = this.scene.add
-      .text(this.panelX + this.panelW / 2, labelY, `Leg ${getRunState().leg} — Current Leg Rounds`, {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '12px',
-        color: TEXT_COLORS.MUTED,
-      })
-      .setOrigin(0.5, 0);
-    this.tabContent.add(legLabel);
-
+    const width = this.panelW - D.MARGIN;
+    const h = Math.max(J.ROUTE_MIN_H, bottom - top - J.HEAD_H - R.MOBILE_GAP);
+    this.tabContent.add(
+      section(this.scene, this.panelX + this.panelW / 2, top + J.HEAD_H / 2, width, 'Leg ' + getRunState().leg),
+    );
+    const content = this.openList(top + J.HEAD_H, bottom, h + R.MOBILE_GAP);
     createLegRoundPanelsForPlayer(
       this.scene,
+      { x: -width / 2 + R.MOBILE_GAP, y: 0, width: width - 2 * R.MOBILE_GAP, height: h },
       {
-        x: this.panelX + 12,
-        y: panelsY,
-        width: this.panelW - 24,
-        height: bottom - panelsY - 8,
-      },
-      {
-        parent: this.tabContent,
+        parent: content,
         compact: true,
         showActions: false,
         depth: 510,
@@ -250,125 +187,73 @@ export class JourneyInfoModal extends GameObjects.Container {
     );
   }
 
-  private showKnowledgeTab(): void {
-    const scene = this.scene;
-    const panelX = this.panelX;
-    const panelW = this.panelW;
-
-    const { top } = this.getContentArea();
-    let rowY = top + 4;
-    const rowH = 32;
-
-    // Column positions
-    const colName = panelX + 24;
-    const colLevel = panelX + panelW * 0.38;
-    const colMiles = panelX + panelW * 0.52;
-    const colMult = panelX + panelW * 0.7;
-    const colPlayed = panelX + panelW - 50;
-
-    // Header row
-    const headerName = scene.add.text(colName, rowY, 'Hand', {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '11px',
-      color: TEXT_COLORS.MUTED,
+  /** Keep headers and tabs in place while the long tables scroll underneath. */
+  private openList(top: number, bottom: number, contentH: number) {
+    const viewport = createScrollableViewport({
+      scene: this.scene,
+      x: this.panelX + D.INSET,
+      y: top,
+      width: this.panelW - D.MARGIN,
+      height: bottom - top,
+      indicator: true,
+      onOffset: () => this.tagTooltip.hide(),
     });
-    const headerLevel = scene.add.text(colLevel, rowY, 'Level', {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '11px',
-      color: TEXT_COLORS.MUTED,
-    });
-    const headerMiles = scene.add.text(colMiles, rowY, 'Miles', {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '11px',
-      color: TEXT_COLORS.MUTED,
-    });
-    const headerMult = scene.add.text(colMult, rowY, 'Mult', {
-      fontFamily: FONTS.PRIMARY,
-      fontSize: '11px',
-      color: TEXT_COLORS.MUTED,
-    });
-    const headerPlayed = scene.add
-      .text(colPlayed, rowY, 'Played', {
-        fontFamily: FONTS.PRIMARY,
-        fontSize: '11px',
-        color: TEXT_COLORS.MUTED,
-      })
-      .setOrigin(0.5, 0);
-    this.tabContent.add([headerName, headerLevel, headerMiles, headerMult, headerPlayed]);
-    rowY += 20;
+    this.viewport = viewport;
+    this.tabContent.add(viewport.root);
+    viewport.setContentHeight(contentH);
+    return viewport.content;
+  }
 
-    // Separator
-    const sep = scene.add.graphics();
-    sep.lineStyle(1, COLORS.SIDEBAR_SECTION_BORDER, 0.5);
-    sep.lineBetween(panelX + 20, rowY, panelX + panelW - 20, rowY);
-    this.tabContent.add(sep);
-    rowY += 6;
-
+  private showKnowledgeTab() {
+    const { top, bottom } = this.getContentArea();
     const run = getRunState();
-
-    let visibleRow = 0;
-    for (let i = 0; i < hands.length; i++) {
-      const hand = hands[i];
-      const handType = hand.type as HandType;
-      const stats = selectHandStats(run, handType);
-      if (hand.secret && stats.timesPlayed === 0) continue;
-
-      // Row background (alternating by visible row, not hands array index)
-      if (visibleRow % 2 === 0) {
-        const rowBg = scene.add.graphics();
-        rowBg.fillStyle(COLORS.SIDEBAR_SECTION, 0.5);
-        rowBg.fillRect(panelX + 16, rowY - 2, panelW - 32, rowH);
-        this.tabContent.add(rowBg);
+    const visible = hands.filter((h) => !h.secret || selectHandStats(run, h.type as HandType).timesPlayed > 0);
+    const width = this.panelW - D.MARGIN - R.GAP;
+    const rowH = Math.max(J.ROW_MIN, Math.min(J.ROW_H, Math.floor((bottom - top - J.HEAD_H) / visible.length)));
+    const list = this.openList(top + J.HEAD_H, bottom, Math.max(bottom - top - J.HEAD_H, visible.length * rowH));
+    const cx = this.panelX + this.panelW / 2;
+    const nameW = Math.floor(width * 0.36);
+    const step = (width - nameW) / 4;
+    const col = (i: number) => (i === 0 ? -width / 2 + R.MOBILE_GAP : -width / 2 + nameW + step * (i - 0.5));
+    const bounds = (i: number) => (i === 0 ? nameW - R.GAP : step - UI.FRONTIER.RIM);
+    for (const [i, label] of ['Hand', 'Level', 'Miles', 'Mult', 'Played'].entries()) {
+      this.tabContent.add(
+        trailText(this.scene, cx + col(i), top + J.HEAD_H / 2, label, D.LABEL, {
+          align: i ? 0.5 : 0,
+          color: TRAIL.MUTED,
+          maxWidth: bounds(i),
+        }),
+      );
+    }
+    const bg = this.scene.add.graphics();
+    list.add(bg);
+    for (const [index, hand] of visible.entries()) {
+      const stats = selectHandStats(run, hand.type as HandType);
+      const miles = hand.baseMiles + stats.milesPerLevel * (stats.level - 1);
+      const mult = hand.baseMult + stats.multPerLevel * (stats.level - 1);
+      const y = index * rowH + rowH / 2;
+      if (index % 2 === 0) bg.fillStyle(TRAIL.INK, 0.72).fillRect(-width / 2, index * rowH, width, rowH);
+      const values = [hand.name, String(stats.level), String(miles), '×' + mult, String(stats.timesPlayed)];
+      const colors = [
+        TRAIL.TEXT,
+        stats.level > 1 ? TRAIL.GOLD : TRAIL.TEXT,
+        CARD_INK.MILES,
+        TRAIL.DANGER,
+        stats.timesPlayed ? TRAIL.TEXT : TRAIL.MUTED,
+      ];
+      for (const [i, text] of values.entries()) {
+        const size = width < J.SMALL ? C.SMALL : i === 0 ? C.LABEL : J.SCORE_SIZE;
+        list.add(
+          trailText(this.scene, col(i), y, text, size, { color: colors[i], align: i ? 0.5 : 0, maxWidth: bounds(i) }),
+        );
       }
-
-      const nameText = scene.add
-        .text(colName, rowY + rowH / 2, hand.name, {
-          fontFamily: FONTS.PRIMARY,
-          fontSize: '13px',
-          color: TEXT_COLORS.PRIMARY,
-        })
-        .setOrigin(0, 0.5);
-
-      const levelText = scene.add
-        .text(colLevel, rowY + rowH / 2, `Lv.${stats.level}`, {
-          fontFamily: FONTS.HEADING,
-          fontSize: '13px',
-          color: stats.level > 1 ? TEXT_COLORS.GOLD : TEXT_COLORS.SECONDARY,
-        })
-        .setOrigin(0, 0.5);
-
-      const milesText = scene.add
-        .text(colMiles, rowY + rowH / 2, `${hand.baseMiles + stats.milesPerLevel * (stats.level - 1)}`, {
-          fontFamily: FONTS.HEADING,
-          fontSize: '14px',
-          color: '#6699ff',
-        })
-        .setOrigin(0, 0.5);
-
-      const multText = scene.add
-        .text(colMult, rowY + rowH / 2, `×${hand.baseMult + stats.multPerLevel * (stats.level - 1)}`, {
-          fontFamily: FONTS.HEADING,
-          fontSize: '14px',
-          color: '#ff6666',
-        })
-        .setOrigin(0, 0.5);
-
-      const playedText = scene.add
-        .text(colPlayed, rowY + rowH / 2, `${stats.timesPlayed}`, {
-          fontFamily: FONTS.PRIMARY,
-          fontSize: '13px',
-          color: stats.timesPlayed > 0 ? TEXT_COLORS.PRIMARY : TEXT_COLORS.MUTED,
-        })
-        .setOrigin(0.5, 0.5);
-
-      this.tabContent.add([nameText, levelText, milesText, multText, playedText]);
-      rowY += rowH;
-      visibleRow++;
     }
   }
 
   private refreshActiveTab(): void {
     this.tagTooltip.hide();
+    this.viewport?.destroy();
+    this.viewport = undefined;
     this.tabContent.removeAll(true);
     if (this.activeTab === 'knowledge') {
       this.showKnowledgeTab();
@@ -393,78 +278,62 @@ export class JourneyInfoModal extends GameObjects.Container {
     this.refreshActiveTab();
   }
 
-  private showPermitsTab(): void {
-    const scene = this.scene;
-    const panelX = this.panelX;
-    const panelW = this.panelW;
-    const panelY = this.panelY;
-    const run = getRunState();
-
-    const { top } = this.getContentArea();
-    let rowY = top + 4;
-    const rowH = 44;
-
-    if (run.purchasedPermits.length === 0) {
-      const emptyText = scene.add
-        .text(panelX + panelW / 2, panelY + this.panelH / 2 - 20, 'No permits purchased yet', {
-          fontFamily: FONTS.PRIMARY,
-          fontSize: '14px',
-          color: TEXT_COLORS.MUTED,
-        })
-        .setOrigin(0.5);
-      this.tabContent.add(emptyText);
-    } else
-      for (let i = 0; i < run.purchasedPermits.length; i++) {
-        const permitId = run.purchasedPermits[i];
-        const permit = getPermitById(permitId);
-        if (!permit) continue;
-
-        // Row background (alternating)
-        if (i % 2 === 0) {
-          const rowBg = scene.add.graphics();
-          rowBg.fillStyle(COLORS.SIDEBAR_SECTION, 0.5);
-          rowBg.fillRect(panelX + 16, rowY - 2, panelW - 32, rowH);
-          this.tabContent.add(rowBg);
-        }
-
-        // Stage indicator
-        const stageText = scene.add
-          .text(panelX + 24, rowY + rowH / 2, `★${'★'.repeat(permit.stage - 1)}`, {
-            fontFamily: FONTS.PRIMARY,
-            fontSize: '12px',
-            color: '#aa88ff',
-          })
-          .setOrigin(0, 0.5);
-
-        const nameText = scene.add
-          .text(panelX + 60, rowY + rowH / 2 - 8, permit.name, {
-            fontFamily: FONTS.HEADING,
-            fontSize: '13px',
-            color: TEXT_COLORS.PRIMARY,
-          })
-          .setOrigin(0, 0.5);
-
-        const descText = scene.add
-          .text(panelX + 60, rowY + rowH / 2 + 8, permit.description, {
-            fontFamily: FONTS.PRIMARY,
-            fontSize: '11px',
-            color: TEXT_COLORS.SECONDARY,
-            wordWrap: { width: panelW - 100 },
-          })
-          .setOrigin(0, 0.5);
-
-        this.tabContent.add([stageText, nameText, descText]);
-        rowY += rowH;
-      }
-
-    if (isDevMode()) {
-      const addBtn = new Button(scene, panelX + panelW / 2, this.panelY + this.panelH - 78, 'Add Permit', {
-        variant: 'primary',
-        size: 'sm',
-        width: 140,
-      }).setDepth(510);
-      addBtn.onClick(() => this.devAddPermit());
-      this.tabContent.add(addBtn);
+  private showPermitsTab() {
+    const { top, bottom } = this.getContentArea();
+    const { scene } = this;
+    const w = this.panelW - D.MARGIN - R.GAP;
+    const list = scene.add.container();
+    const permits = getRunState().purchasedPermits;
+    let y: number = R.MOBILE_GAP;
+    if (!permits.length) {
+      const icon = trailIcon(scene, 'book', 0, y + C.BADGE / 2, C.BADGE);
+      y += C.BADGE + R.GAP;
+      const empty = paragraph(
+        scene,
+        0,
+        y,
+        w,
+        'No permits yet. Visit the Trading Post to buy one.',
+        C.LABEL,
+        TRAIL.MUTED,
+      );
+      list.add([icon, empty]);
+      y += empty.displayHeight + R.GAP;
     }
+    for (const id of permits) {
+      const permit = getPermitById(id);
+      if (!permit) continue;
+      const x = -w / 2 + D.INSET;
+      const textX = x + J.STAMP_W + R.GAP;
+      const room = w / 2 - D.INSET - textX;
+      const body = cardCopy(scene, [{ text: permit.description, style: 'text' }], room, 'bonus');
+      const h = Math.max(J.STAMP_H, body.height + J.HEAD_H) + R.GAP * 2;
+      const g = scene.add.graphics();
+      inset(g, -w / 2, y, w, h);
+      list.add(g);
+      const key = id + '.png';
+      if (scene.textures.get('permits').has(key)) {
+        const image = scene.add.image(x + J.STAMP_W / 2, y + h / 2, 'permits', key);
+        list.add(image.setScale(Math.min(J.STAMP_W / image.width, J.STAMP_H / image.height)));
+      }
+      const textTop = y + (h - J.HEAD_H - body.height) / 2;
+      list.add(
+        trailText(scene, textX, textTop + J.HEAD_H / 2, permit.name, C.LABEL, {
+          align: 0,
+          color: TRAIL.GOLD,
+          maxWidth: room - J.STAGE * permit.stage,
+        }),
+      );
+      for (let i = 0; i < permit.stage; i++)
+        list.add(trailIcon(scene, 'star', textX + room - J.STAGE * (i + 0.5), textTop + J.HEAD_H / 2, J.STAGE));
+      body.draw(list, textX, textTop + J.HEAD_H);
+      y += h + R.GAP;
+    }
+    if (isDevMode()) {
+      const bw = Math.min(UI.RESULTS.BUTTON_W, w);
+      list.add(sign(scene, { x: -bw / 2, y, w: bw, h: R.TOUCH }, 'Add Permit', 'secondary', () => this.devAddPermit()));
+      y += R.TOUCH + R.GAP;
+    }
+    this.openList(top, bottom, y).add(list);
   }
 }
